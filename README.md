@@ -1,41 +1,16 @@
----
-title: Администрация сервера 78
-emoji: 🛡️
-colorFrom: blue
-colorTo: purple
-sdk: docker
-app_port: 7860
-pinned: false
----
-
-# Бот администрации сервера 78 (Hugging Face Space)
-
-Этот репозиторий — готовый **Docker Space** для Hugging Face.
-
-## Деплой на Hugging Face Spaces (бесплатно)
-
-1. Создай аккаунт на [huggingface.co](https://huggingface.co) и новый **Space**:
-   - SDK: **Docker**
-   - Visibility: Public (или Private, если подключишь HF к GitHub)
-   - "Connect to a GitHub repository" → выбери этот репозиторий и ветку `main`.
-2. В настройках Space → **Repository secrets** добавь:
-   - `BOT_TOKEN` = токен бота (из `.env`, который создан локально).
-   - При желании `CHIEF_IDS` = ID кураторов через запятую.
-3. Space соберёт `Dockerfile` и запустит бота. Порт `7860` используется для health-check.
-4. Первый, кто напишет боту `/start`, станет куратором (если `CHIEF_IDS` пуст).
-
-> ⚠️ Бесплатный Space имеет **непостоянное хранилище**: при перезапуске `data/admins.csv`
-> и `data/bot.db` очищаются. Для постоянного состава подключи Google Таблицу
-> (`GOOGLE_SHEETS_ID` + JSON-ключ сервисного аккаунта в секретах/файле) или
-> включи платное Persistent Storage.
-
-## Локальный запуск
-
-См. ниже. `.env` уже создан с токеном и не попадает в Git (см. `.gitignore`).
-
----
+# Бот администрации сервера 78
 
 Telegram-бот для состава: профиль из таблицы (балл, репорты, дни), заявки на повышение и снятие наказания.
+
+## Деплой
+
+**Основной вариант — Cloudflare Workers (бесплатно, без карты, работает 24/7):**
+см. [README_CLOUDFLARE.md](README_CLOUDFLARE.md). Бот переписан на webhook-версию в `worker.js`.
+
+**Альтернатива — свой VPS/Docker:**
+`docker compose up -d --build` (контейнер с `restart: always`).
+
+> Hugging Face Spaces больше не подходят: с 2026 года Docker/Gradio Space требует PRO ($9/мес).
 
 ## Уровни
 
@@ -48,8 +23,7 @@ Telegram-бот для состава: профиль из таблицы (ба�
 | 4 | Старший администратор |
 
 Один «владелец бота» не нужен. Есть **кураторы** — их может быть несколько.
-
-Назначать, снимать и менять уровни могут **только кураторы**. Уровни 1, 2, 2.5, 3 и 4 этого не умеют: у них профиль, заявки и просмотр состава.
+Назначать, снимать и менять уровни могут только кураторы. Уровни 1–4 этого не умеют.
 
 - Куратор ставит любой уровень: 1 / 2 / 2.5 / 3 / 4
 - Куратор добавляет других кураторов
@@ -65,58 +39,11 @@ Telegram-бот для состава: профиль из таблицы (ба�
 - **Снятие наказания**
 - **Управление составом** — назначить / сменить уровень / снять / наказание / кураторы
 
-## Таблица
+## Хранение данных
 
-По умолчанию файл `data/admins.csv`. Скопируй пример:
+Cloudflare Workers: всё в KV (`admins`, `curators`, `apps`, состояния FSM) — не теряется при перезапуске.
 
-```
-copy data\admins.example.csv data\admins.csv
-```
-
-Колонки:
-
-`telegram_id, nick, level, points, reports, days, punishment`
-
-`telegram_id` — ID из Telegram (@userinfobot). Баллы, репорты и дни правишь в таблице — бот их показывает.
-
-### Google Таблица (по желанию)
-
-1. Создай таблицу, лист назови `Админы`, первая строка — те же колонки.
-2. Google Cloud → сервисный аккаунт → JSON-ключ в `credentials/service_account.json`.
-3. Выдай этому email доступ к таблице как редактору.
-4. В `.env` укажи `GOOGLE_SHEETS_ID=...`
-
-Если Sheets настроен, бот читает и пишет туда. CSV остаётся запасной копией.
-
-## Запуск на этом ПК
-
-1. В [@BotFather](https://t.me/BotFather) создай бота, скопируй токен.
-2. Узнай свой Telegram ID.
-3. Скопируй настройки:
-
-```
-copy .env.example .env
-copy data\admins.example.csv data\admins.csv
-```
-
-4. В `.env` вставь `BOT_TOKEN`. Свой ID в `CHIEF_IDS` можно не писать: первый `/start` станет куратором.
-
-```
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python -m bot.main
-```
-
-## 24/7 на своём сервере (VPS)
-
-Это **ваш** бот: арендуете любой Linux VPS, кладёте проект, запускаете Docker.
-
-```
-docker compose up -d --build
-```
-
-Контейнер с `restart: always` поднимается после перезагрузки. Токен и таблица остаются у вас, чужие форумы бот не трогает.
+Docker-версия: `data/admins.csv` + `data/bot.db`, по желанию Google Таблица (`GOOGLE_SHEETS_ID`).
 
 ## Команды
 
@@ -129,3 +56,14 @@ docker compose up -d --build
 | /manage | только куратор | назначить, снять, уровни |
 | /bind | только куратор | ручная строка в таблицу |
 | /cancel | все | отмена ввода |
+
+## Локальный запуск (Python-версия)
+
+```
+copy .env.example .env
+copy data\admins.example.csv data\admins.csv
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python -m bot.main
+```
