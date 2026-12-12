@@ -1,0 +1,8 @@
+.env
+credentials/*.json
+data/admins.csv
+data/bot.db
+__pycache__/
+*.pyc
+.venv/
+venv/
