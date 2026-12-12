@@ -1,0 +1,16 @@
+name: Keep HF Space awake
+
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Hugging Face Space
+        run: |
+          curl --fail --silent --show-error --max-time 30 \
+            "https://teyzunsamatov-server78-admin-bot.hf.space/" \
+            -o /dev/null -w "HTTP %{http_code}\n"
