@@ -1,0 +1,5 @@
+aiogram==3.22.0
+python-dotenv==1.2.1
+gspread==6.2.1
+google-auth==2.41.1
+openpyxl==3.1.5
