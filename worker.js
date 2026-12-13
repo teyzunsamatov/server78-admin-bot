@@ -1,14 +1,24 @@
-// Telegram-бот администрации сервера 78 для Cloudflare Workers (webhook).
-// Переменные окружения (secrets): BOT_TOKEN, WEBHOOK_SECRET; опционально CHIEF_IDS.
+// Telegram-бот администрации сервера 78 — Cloudflare Workers (webhook).
+// secrets: BOT_TOKEN, WEBHOOK_SECRET; опционально CHIEF_IDS.
 
 const RANKS = {
-  "1": "Младший модератор",
-  "2": "Модератор",
-  "2.5": "Старший модератор",
-  "3": "Администратор",
-  "4": "Старший администратор",
+  "1":   { title: "Младший модератор", power: 1 },
+  "2":   { title: "Модератор", power: 2 },
+  "2.5": { title: "Старший модератор", power: 2.5 },
+  "3":   { title: "Администратор", power: 3 },
+  "3.5": { title: "Следящий форума", power: 3.5 },
+  "4":   { title: "Старший администратор", power: 4 },
+  "4.5": { title: "Старший следящий", power: 4.5 },
+  "4.7": { title: "Заместитель куратора", power: 4.7 },
+  "5":   { title: "Куратор администрации / агентов поддержки / организаций", power: 5 },
+  "6":   { title: "Заместитель главного администратора", power: 6 },
+  "7":   { title: "Главный администратор", power: 7 },
+  "8":   { title: "Заместитель специального администратора", power: 8 },
+  "9":   { title: "Специальный администратор", power: 9 },
 };
-const NEXT = { "1": "2", "2": "2.5", "2.5": "3", "3": "4" };
+const ORDER = ["1", "2", "2.5", "3", "3.5", "4", "4.5", "4.7", "5", "6", "7", "8", "9"];
+const NEXT = { "1": "2", "2": "2.5", "2.5": "3", "3": "4", "4": "5", "5": "6", "6": "7", "7": "8", "8": "9" };
+const SCOPES = ["Администрация", "Агенты поддержки", "Организации"];
 
 const BTN = {
   PROFILE: "👤 Мой профиль",
@@ -18,27 +28,36 @@ const BTN = {
   REVIEW: "🛡 Заявки на рассмотрение",
   STAFF: "📋 Состав администрации",
   MANAGE: "👑 Управление составом",
+  AUTH: "🔐 Авторизация (стать админом)",
+  RULES: "📜 Правила сервера",
   CANCEL: "❌ Отмена",
 };
 
 function esc(v) {
-  return String(v ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
-
 function normalizeLevel(v) {
   const t = String(v ?? "1").trim().replace(",", ".");
   if (RANKS[t]) return t;
   const n = Number(t);
-  if (n === 2.5) return "2.5";
-  if ([1, 2, 3, 4].includes(n)) return String(Math.trunc(n));
-  return "1";
+  const found = ORDER.find((k) => RANKS[k].power === n);
+  return found || "1";
 }
-function levelTitle(v) { return RANKS[normalizeLevel(v)] || "Неизвестно"; }
+function levelTitle(v) { return RANKS[normalizeLevel(v)].title; }
+function levelPower(v) { return RANKS[normalizeLevel(v)].power; }
 function nextLevel(v) { return NEXT[normalizeLevel(v)] || null; }
 function now() { return new Date().toISOString().slice(0, 16).replace("T", " "); }
+function maxAssign(power) {
+  if (power >= 9) return 9;
+  if (power >= 8) return 8;
+  if (power >= 7) return 6;
+  if (power >= 6) return 5;
+  if (power >= 5) return 4;
+  return 0;
+}
+function canAssign(actorPower, level) {
+  return actorPower >= 5 && levelPower(level) <= maxAssign(actorPower);
+}
 
 /* ---------- KV ---------- */
 async function getKV(env, key, fallback) {
@@ -48,26 +67,26 @@ async function getKV(env, key, fallback) {
 }
 async function setKV(env, key, value) { await env.BOT_KV.put(key, JSON.stringify(value)); }
 const getAdmins = (env) => getKV(env, "admins", []);
-const saveAdmins = (env, value) => setKV(env, "admins", value);
-const getCurators = (env) => getKV(env, "curators", []);
-const saveCurators = (env, value) => setKV(env, "curators", value);
+const saveAdmins = (env, v) => setKV(env, "admins", v);
 const getApps = (env) => getKV(env, "apps", []);
-const saveApps = (env, value) => setKV(env, "apps", value);
+const saveApps = (env, v) => setKV(env, "apps", v);
+const getRules = (env) => getKV(env, "server_rules", null);
+const saveRules = (env, v) => setKV(env, "server_rules", v);
 const getState = (env, uid) => getKV(env, "state:" + uid, null);
-const setState = (env, uid, value) => setKV(env, "state:" + uid, value);
+const setState = (env, uid, v) => setKV(env, "state:" + uid, v);
 const clearState = (env, uid) => env.BOT_KV.delete("state:" + uid);
 
 function chiefIds(env) {
-  return String(env.CHIEF_IDS || "")
-    .replace(/\s/g, "")
-    .split(",")
-    .filter((x) => /^\d+$/.test(x))
-    .map(Number);
-}
-function isCurator(curators, env, uid) {
-  return curators.some((c) => c.id === uid) || chiefIds(env).includes(uid);
+  return String(env.CHIEF_IDS || "").replace(/\s/g, "").split(",")
+    .filter((x) => /^\d+$/.test(x)).map(Number);
 }
 function getAdmin(admins, uid) { return admins.find((a) => a.telegram_id === uid) || null; }
+function powerOf(admins, uid, env) {
+  const a = getAdmin(admins, uid);
+  if (a) return levelPower(a.level);
+  return chiefIds(env).includes(uid) ? 9 : 0;
+}
+function isStaff(admins, uid, env) { return powerOf(admins, uid, env) >= 5; }
 function upsertAdmin(admins, admin) {
   const i = admins.findIndex((a) => a.telegram_id === admin.telegram_id);
   if (i >= 0) admins[i] = admin; else admins.push(admin);
@@ -77,16 +96,13 @@ function upsertAdmin(admins, admin) {
 /* ---------- Telegram API ---------- */
 async function tg(env, method, payload) {
   const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
   });
   return r.json().catch(() => ({ ok: false }));
 }
 function send(env, chat, text, markup) {
   return tg(env, "sendMessage", {
-    chat_id: chat, text, parse_mode: "HTML",
-    ...(markup ? { reply_markup: markup } : {}),
+    chat_id: chat, text, parse_mode: "HTML", ...(markup ? { reply_markup: markup } : {}),
   });
 }
 function edit(env, chat, msgId, text, markup) {
@@ -97,25 +113,20 @@ function edit(env, chat, msgId, text, markup) {
 }
 function answerCB(env, id, text, alert) {
   return tg(env, "answerCallbackQuery", {
-    callback_query_id: id,
-    ...(text ? { text } : {}),
-    ...(alert ? { show_alert: true } : {}),
+    callback_query_id: id, ...(text ? { text } : {}), ...(alert ? { show_alert: true } : {}),
   });
 }
-async function notifyUser(env, uid, text) {
-  try { await send(env, uid, text); } catch {}
-}
+async function notifyUser(env, uid, text) { try { await send(env, uid, text); } catch {} }
 
 /* ---------- Клавиатуры ---------- */
-function replyMenu(cur) {
+function replyMenu(staff) {
   const rows = [
-    [{ text: BTN.PROFILE }],
+    [{ text: BTN.PROFILE }, { text: BTN.AUTH }],
     [{ text: BTN.PROMOTE }, { text: BTN.UNPUNISH }],
     [{ text: BTN.MY_APPS }, { text: BTN.STAFF }],
+    [{ text: BTN.RULES }],
   ];
-  const extra = [];
-  if (cur) extra.push({ text: BTN.REVIEW }, { text: BTN.MANAGE });
-  if (extra.length) rows.push(extra);
+  if (staff) rows.push([{ text: BTN.REVIEW }, { text: BTN.MANAGE }]);
   return { keyboard: rows, resize_keyboard: true };
 }
 const cancelKB = () => ({ keyboard: [[{ text: BTN.CANCEL }]], resize_keyboard: true });
@@ -124,27 +135,35 @@ const reviewKB = (id) => inline([[
   { text: "✅ Одобрить", callback_data: `app:ok:${id}` },
   { text: "🚫 Отклонить", callback_data: `app:no:${id}` },
 ]]);
-function manageKB(cur) {
+function manageKB(power) {
   const rows = [
     [{ text: "➕ Назначить админа", callback_data: "mgr:add" }],
     [{ text: "⬆️ Сменить уровень", callback_data: "mgr:lvl" }],
     [{ text: "🚫 Снять с должности", callback_data: "mgr:rm" }],
     [{ text: "⚠️ Выдать наказание", callback_data: "mgr:pun" }],
     [{ text: "✅ Снять наказание", callback_data: "mgr:clr" }],
+    [{ text: "🪪 Заявки на авторизацию", callback_data: "mgr:authapps" }],
+    [{ text: "🔗 Привязка к таблице", callback_data: "mgr:bind" }],
   ];
-  if (cur) rows.push([{ text: "👥 Кураторы бота", callback_data: "mgr:cur" }]);
+  if (power >= 8) rows.push([{ text: "📜 Согласовать правила", callback_data: "mgr:rules" }]);
+  if (power >= 7) rows.push([{ text: "🛠 Дополнительные правила", callback_data: "mgr:newrules" }]);
+  rows.push([{ text: "↩️ Назад", callback_data: "mgr:home" }]);
   return inline(rows);
 }
-function levelsKB(levels, prefix) {
-  const rows = levels.map((l) => [{ text: `${l} ${RANKS[l]}`, callback_data: `${prefix}:${l}` }]);
+function levelsKB(maxPower, prefix) {
+  const rows = ORDER.filter((k) => RANKS[k].power <= maxPower && RANKS[k].power >= 1)
+    .map((k) => [{ text: `${k} | ${RANKS[k].title}`, callback_data: `${prefix}:${k}` }]);
   rows.push([{ text: "↩️ Назад", callback_data: "mgr:home" }]);
+  return inline(rows);
+}
+function scopesKB(targetId, level) {
+  const rows = SCOPES.map((s) => [{ text: s, callback_data: `scope:${level}:${targetId}:${SCOPES.indexOf(s)}` }]);
   return inline(rows);
 }
 function staffPickKB(admins, action, page = 0) {
   const per = 8;
   const chunk = admins.slice(page * per, (page + 1) * per).map((a) => [{
-    text: `${a.level} | ${a.nick}`,
-    callback_data: `pick:${action}:${a.telegram_id}`,
+    text: `${a.level} | ${a.nick}`, callback_data: `pick:${action}:${a.telegram_id}`,
   }]);
   const nav = [];
   if (page > 0) nav.push({ text: "⬅️", callback_data: `page:${action}:${page - 1}` });
@@ -157,71 +176,58 @@ const confirmKB = (action, id) => inline([[
   { text: "Да", callback_data: `ok:${action}:${id}` },
   { text: "Нет", callback_data: "mgr:home" },
 ]]);
-const curatorsKB = () => inline([
-  [{ text: "➕ Добавить куратора", callback_data: "mgr:curadd" }],
-  [{ text: "➖ Убрать куратора", callback_data: "mgr:currm" }],
-  [{ text: "↩️ Назад", callback_data: "mgr:home" }],
-]);
 
 /* ---------- Тексты ---------- */
 function ranksList() {
-  return ["Уровни администрации сервера 78:", ""]
-    .concat(Object.keys(RANKS).map((k) => `${k} — ${RANKS[k]}`)).join("\n");
+  return ["Иерархия администрации сервера 78:", ""]
+    .concat(ORDER.slice().reverse().map((k) => `${k} — ${RANKS[k].title}`)).join("\n");
 }
 function profileText(a) {
   const nxt = nextLevel(a.level);
   return `👤 <b>Профиль администратора</b>\nСервер 78\n\n` +
     `Ник: <b>${esc(a.nick)}</b>\n` +
     `Уровень: <b>${a.level}</b> — ${levelTitle(a.level)}\n` +
-    `Балл: <b>${esc(a.points)}</b>\n` +
-    `Репорты: <b>${esc(a.reports)}</b>\n` +
+    (a.scope ? `Сфера: <b>${esc(a.scope)}</b>\n` : "") +
+    `Балл: <b>${esc(a.points)}</b>\nРепорты: <b>${esc(a.reports)}</b>\n` +
     `Дней в админке: <b>${esc(a.days)}</b>\n` +
     `Наказание: <b>${esc(a.punishment || "нет")}</b>\n\n` +
     (nxt ? `Следующий уровень: ${nxt} — ${levelTitle(nxt)}` : "Вы на максимальном уровне");
 }
 function staffText(admins) {
   if (!admins.length) return "Состав пустой. Куратор может назначить админов в «Управление составом».";
-  const order = ["4", "3", "2.5", "2", "1"];
   const lines = ["📋 <b>Администрация сервера 78</b>", ""];
-  for (const lvl of order) {
-    const people = admins.filter((a) => a.level === lvl);
+  for (const k of ORDER.slice().reverse()) {
+    const people = admins.filter((a) => a.level === k);
     if (!people.length) continue;
-    lines.push(`<b>${lvl} — ${levelTitle(lvl)}</b>`);
-    for (const a of people) {
-      lines.push(`• ${esc(a.nick)} | балл ${esc(a.points)} | репорты ${esc(a.reports)} | дней ${esc(a.days)}`);
-    }
+    lines.push(`<b>${k} — ${RANKS[k].title}</b>`);
+    for (const a of people) lines.push(`• ${esc(a.nick)}${a.scope ? ` [${esc(a.scope)}]` : ""} | балл ${esc(a.points)} | репорты ${esc(a.reports)} | дней ${esc(a.days)}`);
     lines.push("");
   }
   return lines.join("\n").trim();
 }
-const KIND = { promote: "повышение", unpunish: "снятие наказания" };
+const KIND = { promote: "повышение", unpunish: "снятие наказания", auth: "авторизация", rules: "доп. правила" };
 const STATUS = { pending: "на рассмотрении", approved: "одобрена", rejected: "отклонена" };
 function appCard(app) {
   return `📄 Заявка #${app.id} (${KIND[app.kind] || app.kind})\n` +
     `От: ${esc(app.nick)} (ур. ${app.level} — ${levelTitle(app.level)})\n` +
-    `Статус: ${STATUS[app.status] || app.status}\n` +
-    `Дата: ${app.created_at}\n\n${esc(app.text)}`;
+    `Статус: ${STATUS[app.status] || app.status}\nДата: ${app.created_at}\n\n${esc(app.text)}`;
 }
 
 /* ---------- Заявки ---------- */
-async function addApp(env, admin, kind, text) {
+async function addApp(env, data) {
   const apps = await getApps(env);
   const id = apps.reduce((m, a) => Math.max(m, a.id), 0) + 1;
-  const app = {
-    id, kind, telegram_id: admin.telegram_id, nick: admin.nick,
-    level: admin.level, text, status: "pending", created_at: now(), reviewer_id: null,
-  };
+  const app = { id, status: "pending", created_at: now(), reviewer_id: null, ...data };
   apps.push(app);
   await saveApps(env, apps);
   return app;
 }
-async function notifyReviewers(env, applicantId, app) {
-  const curators = await getCurators(env);
-  const targets = new Set([...curators.map((c) => c.id), ...chiefIds(env)]);
-  targets.delete(applicantId);
-  for (const uid of targets) {
-    try { await send(env, uid, appCard(app), reviewKB(app.id)); } catch {}
-  }
+async function notifyStaff(env, applicantId, app, minPower = 5) {
+  const admins = await getAdmins(env);
+  const ids = new Set(chiefIds(env));
+  for (const a of admins) if (levelPower(a.level) >= minPower) ids.add(a.telegram_id);
+  ids.delete(applicantId);
+  for (const uid of ids) { try { await send(env, uid, appCard(app), reviewKB(app.id)); } catch {} }
 }
 async function applyDecision(env, app) {
   const admins = await getAdmins(env);
@@ -236,57 +242,73 @@ async function applyDecision(env, app) {
   }
 }
 
-/* ---------- Обработка сообщений ---------- */
+/* ---------- Сообщения ---------- */
 async function handleMessage(msg, env) {
   const uid = msg.from?.id;
   if (!uid) return;
   const text = String(msg.text || "").trim();
-  const admins = await getAdmins(env);
-  const curators = await getCurators(env);
-  const cur = isCurator(curators, env, uid);
+  let admins = await getAdmins(env);
+  const power = powerOf(admins, uid, env);
   const state = await getState(env, uid);
 
   if (text === BTN.CANCEL || text === "/cancel") {
     await clearState(env, uid);
-    await send(env, uid, "Отменено.", replyMenu(cur));
+    await send(env, uid, "Отменено.", replyMenu(power >= 5));
     return;
   }
 
-  // FSM
   if (state) {
-    if (state.flow === "promote" && state.step === "reason") {
+    if (state.flow === "promote" || state.flow === "unpunish") {
       const a = getAdmin(admins, uid);
       if (!a) { await clearState(env, uid); await send(env, uid, "Профиль не найден."); return; }
-      const app = await addApp(env, a, "promote", text);
+      const app = await addApp(env, {
+        kind: state.flow, telegram_id: uid, nick: a.nick, level: a.level, text,
+      });
       await clearState(env, uid);
-      await send(env, uid, `Заявка #${app.id} отправлена старшим.`, replyMenu(cur));
-      await notifyReviewers(env, uid, app);
+      await send(env, uid, `Заявка #${app.id} отправлена старшим.`, replyMenu(power >= 5));
+      await notifyStaff(env, uid, app);
       return;
     }
-    if (state.flow === "unpunish" && state.step === "reason") {
-      const a = getAdmin(admins, uid);
-      if (!a) { await clearState(env, uid); await send(env, uid, "Профиль не найден."); return; }
-      const app = await addApp(env, a, "unpunish", text);
+    if (state.flow === "auth" && state.step === "nick") {
+      await setState(env, uid, { ...state, nick: text, step: "proof" });
+      await send(env, uid,
+        `Ник: ${esc(text)}\nТеперь пришли <b>доказательство</b>, что ты админ этого сервера: ` +
+        "текстом (ссылка на профиль/скрин описанием) или фото с подписью.", cancelKB());
+      return;
+    }
+    if (state.flow === "auth" && state.step === "proof") {
+      const proof = text || (msg.photo ? `Фото: ${msg.photo[msg.photo.length - 1].file_id}` : "");
+      if (!proof) { await send(env, uid, "Нужно текст или фото с доказательством."); return; }
+      const app = await addApp(env, {
+        kind: "auth", telegram_id: uid, nick: state.nick, level: "—",
+        text: `Ник на сервере: ${state.nick}\nДоказательство: ${proof}`,
+      });
       await clearState(env, uid);
-      await send(env, uid, `Заявка #${app.id} отправлена старшим.`, replyMenu(cur));
-      await notifyReviewers(env, uid, app);
+      await send(env, uid,
+        `Заявка #${app.id} на авторизацию отправлена. Куратор проверит доказательство и откроет доступ.`,
+        replyMenu(power >= 5));
+      await notifyStaff(env, uid, app);
       return;
     }
     if (state.flow === "bind" && state.step === "row") {
       const parts = text.replace(/,/g, ";").split(";").map((p) => p.trim());
-      if (parts.length < 3 || !/^\d+$/.test(parts[0])) {
-        await send(env, uid, "Нужен формат: id;ник;уровень;балл;репорты;дни;наказание");
-        return;
+      if (parts.length < 2 || !/^\d+$/.test(parts[0])) {
+        await send(env, uid, "Формат: <code>telegram_id;ник</code> (например: 123456789;Carl)."); return;
       }
-      while (parts.length < 7) parts.push("");
-      const a = {
-        telegram_id: Number(parts[0]), nick: parts[1], level: normalizeLevel(parts[2]),
-        points: parts[3] || "0", reports: parts[4] || "0", days: parts[5] || "0",
-        punishment: parts[6] || "",
-      };
-      await saveAdmins(env, upsertAdmin(admins, a));
+      const targetId = Number(parts[0]);
+      const nick = parts[1];
+      const found = admins.find((a) => a.nick.toLowerCase() === nick.toLowerCase());
+      if (!found) {
+        await send(env, uid, "В таблице нет такого ника. Сначала назначь админа через «➕ Назначить админа»."); return;
+      }
+      if (admins.some((a) => a.telegram_id === targetId && a.nick !== nick)) {
+        await send(env, uid, "Этот Telegram ID уже привязан к другой строке."); return;
+      }
+      found.telegram_id = targetId;
+      await saveAdmins(env, admins);
       await clearState(env, uid);
-      await send(env, uid, `Сохранено: ${esc(a.nick)} — ур. ${a.level} (${levelTitle(a.level)})`, replyMenu(cur));
+      await send(env, uid, `Строка «${esc(nick)}» привязана к ID <code>${targetId}</code>.`, replyMenu(power >= 5));
+      await notifyUser(env, targetId, `Твоя строка в таблице администрации привязана к твоему Telegram ID. Нажми /start`);
       return;
     }
     if (state.flow === "add" && state.step === "id") {
@@ -300,7 +322,7 @@ async function handleMessage(msg, env) {
     }
     if (state.flow === "add" && state.step === "nick") {
       await setState(env, uid, { ...state, nick: text, step: "level" });
-      await send(env, uid, `Ник: ${esc(text)}\nВыбери уровень:`, levelsKB(Object.keys(RANKS), "setnew"));
+      await send(env, uid, `Ник: ${esc(text)}\nВыбери уровень:`, levelsKB(maxAssign(power), "setnew"));
       return;
     }
     if (state.flow === "pun" && state.step === "text") {
@@ -313,55 +335,54 @@ async function handleMessage(msg, env) {
       await notifyUser(env, target.telegram_id, `Тебе выдано наказание: ${esc(text)}`);
       return;
     }
-    if (state.flow === "curadd" && state.step === "id") {
-      if (!cur) { await clearState(env, uid); return; }
-      let target = null, nick = "куратор";
-      if (msg.forward_from?.id) {
-        target = msg.forward_from.id;
-        nick = msg.forward_from.first_name || `id:${target}`;
-      } else if (/^\d+$/.test(text)) {
-        target = Number(text);
-        const a = getAdmin(admins, target);
-        nick = a ? a.nick : `id:${target}`;
-      }
-      if (!target) { await send(env, uid, "Нужен ID или пересланное сообщение."); return; }
-      const nextCur = curators.filter((c) => c.id !== target).concat([{ id: target, nick }]);
-      await saveCurators(env, nextCur);
-      const a = getAdmin(admins, target);
-      if (a && Number(a.level) < 4) { a.level = "4"; await saveAdmins(env, upsertAdmin(admins, a)); }
+    if (state.flow === "rules" && state.step === "text") {
+      if (power < 7) { await clearState(env, uid); await send(env, uid, "Недостаточно прав."); return; }
+      const app = await addApp(env, {
+        kind: "rules", telegram_id: uid, nick: getAdmin(admins, uid)?.nick || "Главный администратор",
+        level: String(power), text,
+      });
       await clearState(env, uid);
-      await send(env, uid, `Куратор добавлен: ${esc(nick)} (<code>${target}</code>).`);
-      await notifyUser(env, target, "Тебя сделали куратором бота администрации сервера 78. Нажми /start");
+      await send(env, uid,
+        `Дополнительные правила отправлены специальному администратору на согласование (заявка #${app.id}).\n\n` +
+        "Напоминание: правила не должны противоречить общим правилам серверов и должны быть расписаны в единой теме раздела администрации на форуме.",
+        replyMenu(power >= 5));
+      await notifyStaff(env, uid, app, 8);
       return;
     }
   }
 
   switch (text) {
     case "/start": {
-      if (curators.length === 0 && chiefIds(env).length === 0) {
-        const nick = msg.from.first_name || "Куратор";
-        await saveCurators(env, [{ id: uid, nick }]);
+      if (chiefIds(env).includes(uid) && !getAdmin(admins, uid)) {
         await saveAdmins(env, upsertAdmin(admins, {
-          telegram_id: uid, nick, level: "4", points: "0", reports: "0", days: "0", punishment: "",
+          telegram_id: uid, nick: msg.from.first_name || "Администратор", level: "9",
+          points: "0", reports: "0", days: "0", punishment: "",
         }));
+        admins = await getAdmins(env);
+      }
+      if (!admins.length && chiefIds(env).length === 0) {
+        const nick = msg.from.first_name || "Администратор";
+        await saveAdmins(env, [{
+          telegram_id: uid, nick, level: "9", points: "0", reports: "0", days: "0", punishment: "",
+        }]);
         await send(env, uid,
-          "Ты первый, кто запустил бота, поэтому стал <b>куратором</b>.\n" +
-          "Через «Управление составом» назначь других админов и кураторов.",
+          "Ты первый, кто запустил бота, поэтому стал <b>специальным администратором</b>.\n" +
+          "Через «👑 Управление составом» назначь главного администратора, кураторов и остальных.",
           replyMenu(true));
         return;
       }
-      let t = `Бот администрации <b>сервера 78</b>.\nСостав назначают только кураторы бота.\n\n${ranksList()}\n\n`;
+      let t = `Бот администрации <b>сервера 78</b>.\n\n${ranksList()}\n\n`;
       const a = getAdmin(admins, uid);
-      t += cur ? "Ты куратор бота. Можешь назначать админов и других кураторов."
+      t += power >= 5 ? "Ты в руководстве. Доступны заявки и управление составом."
         : a ? "Ты в составе. Профиль и заявки — кнопками ниже."
-        : "Тебя ещё нет в составе. Попроси куратора бота назначить тебя.";
-      await send(env, uid, t, replyMenu(cur));
+        : "Тебя нет в составе. Пройди «🔐 Авторизация» — куратор проверит доказательства и откроет доступ.";
+      await send(env, uid, t, replyMenu(power >= 5));
       return;
     }
     case BTN.PROFILE:
     case "/profile": {
       const a = getAdmin(admins, uid);
-      if (!a) { await send(env, uid, "Тебя нет в таблице администрации. Нужна привязка через /bind."); return; }
+      if (!a) { await send(env, uid, "Тебя нет в таблице. Пройди авторизацию."); return; }
       await send(env, uid, profileText(a));
       return;
     }
@@ -369,119 +390,210 @@ async function handleMessage(msg, env) {
     case "/staff":
       await send(env, uid, staffText(admins));
       return;
+    case BTN.RULES:
+    case "/rules": {
+      const r = await getRules(env);
+      if (!r) { await send(env, uid, "Дополнительные правила сервера пока не установлены."); return; }
+      await send(env, uid,
+        `📜 <b>Дополнительные правила сервера 78</b>\n` +
+        `Утверждено: ${esc(r.approved_by)} (${r.date})\n\n${esc(r.text)}`);
+      return;
+    }
     case BTN.MY_APPS: {
       const mine = (await getApps(env)).filter((a) => a.telegram_id === uid).sort((a, b) => b.id - a.id).slice(0, 10);
       if (!mine.length) { await send(env, uid, "У тебя пока нет заявок."); return; }
       await send(env, uid, mine.map(appCard).join("\n\n————\n\n"));
       return;
     }
+    case BTN.AUTH:
+    case "/auth": {
+      await setState(env, uid, { flow: "auth", step: "nick" });
+      await send(env, uid,
+        "🔐 <b>Авторизация администратора</b>\n\n" +
+        "1. Напиши свой ник на сервере/форуме.\n" +
+        "2. Пришли доказательство, что ты админ этого сервера (текстом или фото).\n\n" +
+        "Куратор проверит и откроет доступ.", cancelKB());
+      return;
+    }
     case BTN.PROMOTE: {
       const a = getAdmin(admins, uid);
-      if (!a) { await send(env, uid, "Сначала тебя должны добавить в таблицу."); return; }
+      if (!a) { await send(env, uid, "Сначала пройди авторизацию."); return; }
       const nxt = nextLevel(a.level);
-      if (!nxt) { await send(env, uid, "Ты уже старший администратор — повышать некуда."); return; }
+      if (!nxt) { await send(env, uid, "Ты на максимальном уровне."); return; }
       await setState(env, uid, { flow: "promote", step: "reason" });
       await send(env, uid,
-        `Заявка на повышение\nСейчас: ${a.level} — ${levelTitle(a.level)}\n` +
-        `Следующий: ${nxt} — ${levelTitle(nxt)}\n\n` +
-        "Напиши обоснование: активность, репорты, срок, почему готов к повышению.",
-        cancelKB());
+        `Заявка на повышение\nСейчас: ${a.level} — ${levelTitle(a.level)}\nСледующий: ${nxt} — ${levelTitle(nxt)}\n\n` +
+        "Напиши обоснование: активность, репорты, срок.", cancelKB());
       return;
     }
     case BTN.UNPUNISH: {
       const a = getAdmin(admins, uid);
-      if (!a) { await send(env, uid, "Сначала тебя должны добавить в таблицу."); return; }
+      if (!a) { await send(env, uid, "Сначала пройди авторизацию."); return; }
       await setState(env, uid, { flow: "unpunish", step: "reason" });
       await send(env, uid,
-        `Заявка на снятие наказания\nСейчас в таблице: ${a.punishment || "наказание не указано"}\n\n` +
-        "Напиши, какое наказание снять и почему.",
+        `Заявка на снятие наказания\nСейчас: ${a.punishment || "не указано"}\n\nНапиши, какое наказание снять и почему.`,
         cancelKB());
       return;
     }
     case BTN.REVIEW:
     case "/review": {
-      if (!cur) { await send(env, uid, "Рассматривать заявки могут только кураторы бота."); return; }
-      const pending = (await getApps(env)).filter((a) => a.status === "pending").sort((a, b) => b.id - a.id);
+      if (power < 5) { await send(env, uid, "Рассматривать заявки могут только кураторы и выше."); return; }
+      const pending = (await getApps(env)).filter((a) => a.status === "pending" && a.kind !== "rules").sort((a, b) => b.id - a.id);
       if (!pending.length) { await send(env, uid, "Открытых заявок нет."); return; }
       for (const app of pending) await send(env, uid, appCard(app), reviewKB(app.id));
       return;
     }
     case BTN.MANAGE:
     case "/manage": {
-      if (!cur) { await send(env, uid, "Назначать и снимать админов могут только кураторы бота."); return; }
+      if (power < 5) { await send(env, uid, "Управлять составом могут только кураторы и выше."); return; }
       await clearState(env, uid);
-      await send(env, uid, "Управление составом сервера 78.", manageKB(true));
-      return;
-    }
-    case "/bind": {
-      if (!cur) { await send(env, uid, "Назначать людей можно через «Управление составом»."); return; }
-      await setState(env, uid, { flow: "bind", step: "row" });
-      await send(env, uid,
-        "Пришли строку:\n<code>telegram_id;ник;уровень;балл;репорты;дни;наказание</code>\n\n" +
-        "Пример:\n<code>123456789;Carl_Johnson;2;85;12;40;</code>\nУровень: 1 / 2 / 2.5 / 3 / 4",
-        cancelKB());
+      await send(env, uid, "Управление составом сервера 78.", manageKB(power));
       return;
     }
   }
 }
 
-/* ---------- Обработка callback ---------- */
+/* ---------- Callback ---------- */
 async function handleCallback(cb, env) {
   const uid = cb.from.id;
   const data = String(cb.data || "");
   const parts = data.split(":");
-  const msg = cb.message;
-  const chat = msg?.chat?.id;
-  const msgId = msg?.message_id;
-  const curators = await getCurators(env);
-  const cur = isCurator(curators, env, uid);
+  const chat = cb.message?.chat?.id;
+  const msgId = cb.message?.message_id;
   const admins = await getAdmins(env);
+  const power = powerOf(admins, uid, env);
+  const actor = getAdmin(admins, uid);
 
-  async function deny() {
-    await answerCB(env, cb.id, "Назначать и снимать админов могут только кураторы бота.", true);
-  }
+  const deny = () => answerCB(env, cb.id, "Недостаточно прав", true);
   async function denyEdit(text) {
-    if (chat && msgId) await edit(env, chat, msgId, text, replyMenu(cur));
+    if (chat && msgId) await edit(env, chat, msgId, text, replyMenu(power >= 5));
     await answerCB(env, cb.id);
   }
 
   if (parts[0] === "app" && (parts[1] === "ok" || parts[1] === "no")) {
-    if (!cur) { await answerCB(env, cb.id, "Нет прав", true); return; }
     const id = Number(parts[2]);
     const apps = await getApps(env);
     const app = apps.find((a) => a.id === id);
     if (!app || app.status !== "pending") { await answerCB(env, cb.id, "Заявка уже обработана"); return; }
-    const status = parts[1] === "ok" ? "approved" : "rejected";
-    app.status = status;
+    if (app.kind === "rules") {
+      if (power < 8) { await deny(); return; }
+    } else if (power < 5) { await deny(); return; }
+
+    if (parts[1] === "no") {
+      app.status = "rejected";
+      app.reviewer_id = uid;
+      await saveApps(env, apps);
+      if (chat && msgId) await edit(env, chat, msgId, `${appCard(app)}\n\nРешение: отклонена`);
+      await notifyUser(env, app.telegram_id, `Твоя заявка #${app.id} отклонена.`);
+      await answerCB(env, cb.id, "Готово");
+      return;
+    }
+
+    if (app.kind === "auth") {
+      await setState(env, uid, { flow: "authlevel", app_id: app.id });
+      if (chat && msgId) await edit(env, chat, msgId,
+        `${appCard(app)}\n\nВыбери уровень, который дать этому человеку:`,
+        levelsKB(maxAssign(power), "setauth"));
+      await answerCB(env, cb.id);
+      return;
+    }
+
+    app.status = "approved";
     app.reviewer_id = uid;
     await saveApps(env, apps);
-    if (status === "approved") await applyDecision(env, app);
-    const result = status === "approved" ? "одобрена" : "отклонена";
-    if (chat && msgId) await edit(env, chat, msgId, `${appCard(app)}\n\nРешение: ${result}`);
-    await notifyUser(env, app.telegram_id, `Твоя заявка #${app.id} ${result}.`);
+    if (app.kind === "rules") {
+      await saveRules(env, {
+        text: app.text, approved_by: actor?.nick || `id:${uid}`, date: now(),
+      });
+    } else {
+      await applyDecision(env, app);
+    }
+    if (chat && msgId) await edit(env, chat, msgId, `${appCard(app)}\n\nРешение: одобрена`);
+    await notifyUser(env, app.telegram_id,
+      app.kind === "rules" ? `Твои дополнительные правила одобрены и опубликованы.` : `Твоя заявка #${app.id} одобрена.`);
+    await answerCB(env, cb.id, "Готово");
+    return;
+  }
+
+  if (parts[0] === "setauth") {
+    if (power < 5) { await deny(); return; }
+    const level = normalizeLevel(parts[1]);
+    if (!canAssign(power, level)) { await answerCB(env, cb.id, "Этот уровень тебе нельзя ставить", true); return; }
+    const state = await getState(env, uid);
+    const apps = await getApps(env);
+    const app = apps.find((a) => a.id === state?.app_id && a.kind === "auth" && a.status === "pending");
+    if (!app) { await answerCB(env, cb.id, "Заявка не найдена", true); return; }
+    app.status = "approved";
+    app.reviewer_id = uid;
+    await saveApps(env, apps);
+    const fresh = await getAdmins(env);
+    const a = {
+      telegram_id: app.telegram_id, nick: app.nick, level, points: "0", reports: "0", days: "0", punishment: "",
+    };
+    await saveAdmins(env, upsertAdmin(fresh, a));
+    await clearState(env, uid);
+    if (chat && msgId) await edit(env, chat, msgId,
+      `${appCard(app)}\n\nДоступ открыт: ур. ${level} — ${levelTitle(level)}`);
+    await notifyUser(env, app.telegram_id,
+      `Ты авторизован в администрации сервера 78: ур. ${level} — ${levelTitle(level)}.\nНажми /start`);
     await answerCB(env, cb.id, "Готово");
     return;
   }
 
   if (data === "mgr:home") {
-    if (!cur) { await deny(); return; }
+    if (power < 5) { await deny(); return; }
     await clearState(env, uid);
-    if (chat && msgId) await edit(env, chat, msgId, "Управление составом сервера 78.", manageKB(true));
+    if (chat && msgId) await edit(env, chat, msgId, "Управление составом сервера 78.", manageKB(power));
+    await answerCB(env, cb.id);
+    return;
+  }
+
+  if (data === "mgr:authapps" || data === "mgr:rules") {
+    if (power < (data === "mgr:rules" ? 8 : 5)) { await deny(); return; }
+    const kind = data === "mgr:rules" ? "rules" : "auth";
+    const pending = (await getApps(env)).filter((a) => a.status === "pending" && a.kind === kind).sort((a, b) => b.id - a.id);
+    if (!pending.length) { await answerCB(env, cb.id, "Заявок нет", true); return; }
+    if (chat && msgId) await edit(env, chat, msgId,
+      kind === "rules" ? "📜 Правила на согласовании:" : "🪪 Заявки на авторизацию:",
+      inline(pending.slice(0, 8).map((a) => [
+        { text: `#${a.id} ${a.nick} ✅`, callback_data: `app:ok:${a.id}` },
+        { text: `#${a.id} 🚫`, callback_data: `app:no:${a.id}` },
+      ])));
+    await answerCB(env, cb.id);
+    return;
+  }
+
+  if (data === "mgr:newrules") {
+    if (power < 7) { await deny(); return; }
+    await setState(env, uid, { flow: "rules", step: "text" });
+    if (chat && msgId) await edit(env, chat, msgId,
+      "Напиши текст дополнительных правил сервера.\n\n" +
+      "Они не должны противоречить общим правилам серверов и должны быть расписаны в единой теме раздела администрации на форуме. " +
+      "После ввода отправлю их специальному администратору на согласование.");
+    await answerCB(env, cb.id);
+    return;
+  }
+
+  if (data === "mgr:bind") {
+    if (power < 5) { await deny(); return; }
+    await setState(env, uid, { flow: "bind", step: "row" });
+    if (chat && msgId) await edit(env, chat, msgId,
+      "🔗 Привязка к таблице.\nПришли: <code>telegram_id;ник</code>\nПример: <code>123456789;Carl_Johnson</code>");
     await answerCB(env, cb.id);
     return;
   }
 
   if (data === "mgr:add") {
-    if (!cur) { await deny(); return; }
+    if (power < 5) { await deny(); return; }
     await setState(env, uid, { flow: "add", step: "id" });
     if (chat && msgId) await edit(env, chat, msgId,
-      "Назначение админа.\nПришли его Telegram ID цифрами или перешли любое его сообщение боту.");
+      "Назначение админа.\nПришли Telegram ID цифрами или перешли любое его сообщение боту.");
     await answerCB(env, cb.id);
     return;
   }
 
   if (["mgr:lvl", "mgr:rm", "mgr:pun", "mgr:clr"].includes(data)) {
-    if (!cur) { await deny(); return; }
+    if (power < 5) { await deny(); return; }
     if (!admins.length) { await answerCB(env, cb.id, "Состав пустой", true); return; }
     const action = data.split(":")[1];
     const labels = { lvl: "Кого повысить или понизить?", rm: "Кого снять с должности?", pun: "Кому выдать наказание?", clr: "С кого снять наказание?" };
@@ -491,7 +603,7 @@ async function handleCallback(cb, env) {
   }
 
   if (parts[0] === "page") {
-    if (!cur) { await deny(); return; }
+    if (power < 5) { await deny(); return; }
     const action = parts[1], page = Number(parts[2]);
     if (chat && msgId) await tg(env, "editMessageReplyMarkup", {
       chat_id: chat, message_id: msgId, reply_markup: staffPickKB(admins, action, page),
@@ -501,27 +613,19 @@ async function handleCallback(cb, env) {
   }
 
   if (parts[0] === "pick") {
-    if (!cur) { await deny(); return; }
+    if (power < 5) { await deny(); return; }
     const action = parts[1], targetId = Number(parts[2]);
-    if (action === "currm") {
-      const next = curators.filter((c) => c.id !== targetId);
-      if (!next.length) {
-        if (chat && msgId) await edit(env, chat, msgId, "Нельзя убрать последнего куратора.", manageKB(true));
-        await answerCB(env, cb.id, "Нельзя убрать последнего куратора");
-        return;
-      }
-      await saveCurators(env, next);
-      if (chat && msgId) await edit(env, chat, msgId, "Куратор удалён.", manageKB(true));
-      await answerCB(env, cb.id);
-      return;
-    }
     const target = getAdmin(admins, targetId);
     if (!target) { await answerCB(env, cb.id, "Человек не найден", true); return; }
+    if (levelPower(target.level) > maxAssign(power)) {
+      await answerCB(env, cb.id, "Этот человек выше тебя по должности", true);
+      return;
+    }
     if (action === "lvl") {
       await setState(env, uid, { flow: "setlvl", target_id: targetId });
       if (chat && msgId) await edit(env, chat, msgId,
         `${esc(target.nick)} сейчас ${target.level} — ${levelTitle(target.level)}\nНовый уровень:`,
-        levelsKB(Object.keys(RANKS), "setlvl"));
+        levelsKB(maxAssign(power), "setlvl"));
     } else if (action === "rm") {
       if (chat && msgId) await edit(env, chat, msgId,
         `Снять ${esc(target.nick)} (${target.level} — ${levelTitle(target.level)})?`, confirmKB("rm", targetId));
@@ -531,46 +635,41 @@ async function handleCallback(cb, env) {
     } else if (action === "clr") {
       target.punishment = "";
       await saveAdmins(env, upsertAdmin(admins, target));
-      if (chat && msgId) await edit(env, chat, msgId, `С ${esc(target.nick)} снято наказание.`, manageKB(true));
+      if (chat && msgId) await edit(env, chat, msgId, `С ${esc(target.nick)} снято наказание.`, manageKB(power));
     }
     await answerCB(env, cb.id);
     return;
   }
 
   if (parts[0] === "ok" && parts[1] === "rm") {
-    if (!cur) { await deny(); return; }
+    if (power < 5) { await deny(); return; }
     const targetId = Number(parts[2]);
     const target = getAdmin(admins, targetId);
-    if (!target) { await answerCB(env, cb.id, "Нельзя", true); return; }
-    if (curators.some((c) => c.id === targetId) && curators.length <= 1) {
-      await answerCB(env, cb.id, "Последнего куратора снимать нельзя", true);
-      return;
-    }
+    if (!target || levelPower(target.level) > maxAssign(power)) { await answerCB(env, cb.id, "Нельзя", true); return; }
+    if (levelPower(target.level) >= 9 && power < 9) { await answerCB(env, cb.id, "Специального администратора снимает только равный", true); return; }
     await saveAdmins(env, admins.filter((a) => a.telegram_id !== targetId));
-    if (chat && msgId) await edit(env, chat, msgId, `${esc(target.nick)} снят с администрации.`, manageKB(true));
+    if (chat && msgId) await edit(env, chat, msgId, `${esc(target.nick)} снят с администрации.`, manageKB(power));
     await notifyUser(env, targetId, "Тебя сняли с администрации сервера 78.");
     await answerCB(env, cb.id, "Снят");
     return;
   }
 
   if (parts[0] === "setnew" || parts[0] === "setlvl") {
-    if (!cur) { await deny(); return; }
+    if (power < 5) { await deny(); return; }
     const level = normalizeLevel(parts[1]);
+    if (!canAssign(power, level)) { await answerCB(env, cb.id, "Этот уровень тебе нельзя ставить", true); return; }
     const state = await getState(env, uid);
-    let targetId = null, nick = null;
-    if (parts[0] === "setnew") {
-      targetId = state?.target_id;
-      nick = state?.nick;
-      if (!targetId || !nick) {
-        if (chat && msgId) await edit(env, chat, msgId, "Сессия сброшена.", manageKB(true));
-        await answerCB(env, cb.id, "Начни заново", true);
-        return;
-      }
-    } else {
-      targetId = state?.target_id;
+    let targetId = state?.target_id;
+    let nick = state?.nick;
+    if (parts[0] === "setlvl") {
       const a = getAdmin(admins, targetId);
       if (!a) { await answerCB(env, cb.id, "Нельзя", true); return; }
       nick = a.nick;
+    }
+    if (!targetId || !nick) {
+      if (chat && msgId) await edit(env, chat, msgId, "Сессия сброшена.", manageKB(power));
+      await answerCB(env, cb.id, "Начни заново", true);
+      return;
     }
     const existing = getAdmin(admins, targetId);
     const a = existing || {
@@ -578,44 +677,38 @@ async function handleCallback(cb, env) {
     };
     a.nick = nick;
     a.level = level;
+    if (level === "5" && !a.scope) {
+      if (chat && msgId) {
+        await setState(env, uid, { flow: "scope", target_id: targetId, level });
+        await edit(env, chat, msgId, `Выбери сферу куратора для ${esc(nick)}:`, scopesKB(targetId, level));
+      }
+      await answerCB(env, cb.id);
+      return;
+    }
     await saveAdmins(env, upsertAdmin(admins, a));
     await clearState(env, uid);
     if (chat && msgId) await edit(env, chat, msgId,
-      `${esc(a.nick)}: уровень ${level} — ${levelTitle(level)}`, manageKB(true));
-    if (!existing) await notifyUser(env, targetId,
-      `Тебя назначили в администрацию сервера 78: ${level} — ${levelTitle(level)}.\nНажми /start`);
-    else await notifyUser(env, targetId, `Твой уровень на сервере 78 изменён: ${level} — ${levelTitle(level)}`);
+      `${esc(a.nick)}: уровень ${level} — ${levelTitle(level)}`, manageKB(power));
+    await notifyUser(env, targetId,
+      existing ? `Твой уровень на сервере 78 изменён: ${level} — ${levelTitle(level)}`
+               : `Тебя назначили в администрацию сервера 78: ${level} — ${levelTitle(level)}.\nНажми /start`);
     await answerCB(env, cb.id, "Готово");
     return;
   }
 
-  if (data === "mgr:cur") {
-    if (!cur) { await deny(); return; }
-    const lines = ["👥 Кураторы бота (их может быть несколько):", ""];
-    for (const c of curators) lines.push(`• ${esc(c.nick)} — <code>${c.id}</code>`);
-    if (chat && msgId) await edit(env, chat, msgId, lines.join("\n"), curatorsKB());
-    await answerCB(env, cb.id);
-    return;
-  }
-
-  if (data === "mgr:curadd") {
-    if (!cur) { await deny(); return; }
-    await setState(env, uid, { flow: "curadd", step: "id" });
-    if (chat && msgId) await edit(env, chat, msgId, "Пришли Telegram ID нового куратора или перешли его сообщение.");
-    await answerCB(env, cb.id);
-    return;
-  }
-
-  if (data === "mgr:currm") {
-    if (!cur) { await deny(); return; }
-    if (!curators.length) { await answerCB(env, cb.id, "Кураторов нет", true); return; }
-    const items = curators.map((c) => {
-      const a = getAdmin(admins, c.id);
-      return { telegram_id: c.id, nick: c.nick, level: a ? a.level : "кур." };
-    });
+  if (parts[0] === "scope") {
+    if (power < 5) { await deny(); return; }
+    const level = parts[1], targetId = Number(parts[2]), idx = Number(parts[3]);
+    const a = getAdmin(admins, targetId);
+    if (!a) { await answerCB(env, cb.id, "Не найден", true); return; }
+    a.scope = SCOPES[idx] || SCOPES[0];
+    a.level = level;
+    await saveAdmins(env, upsertAdmin(admins, a));
+    await clearState(env, uid);
     if (chat && msgId) await edit(env, chat, msgId,
-      "Кого убрать из кураторов? Последнего убрать нельзя.", staffPickKB(items, "currm"));
-    await answerCB(env, cb.id);
+      `${esc(a.nick)}: ${level} — ${levelTitle(level)}, сфера: ${a.scope}`, manageKB(power));
+    await notifyUser(env, targetId, `Твой уровень: ${level} — ${levelTitle(level)}. Сфера: ${a.scope}.`);
+    await answerCB(env, cb.id, "Готово");
     return;
   }
 
