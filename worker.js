@@ -72,7 +72,8 @@ const BTN = {
   MY_APPS: "📄 Мои заявки", REVIEW: "🛡 Заявки на рассмотрение", STAFF: "📋 Состав администрации",
   MANAGE: "👑 Управление составом", AUTH: "🔐 Авторизация (стать админом)",
   RULES: "📜 Правила сервера", POSTS: "📖 Должности", STATUS: "📊 Состояние бота",
-  BUG: "🐛 Сообщить об ошибке", SHEETS: "📊 Привязать Google таблицу", AGE: "🎂 Указать возраст", CANCEL: "❌ Отмена",
+  BUG: "🐛 Сообщить об ошибке", SHEETS: "📊 Привязать Google таблицу", AGE: "🎂 Указать возраст",
+  PUNHIST: "📜 История наказаний", CANCEL: "❌ Отмена",
 };
 
 function esc(v) { return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
@@ -123,9 +124,10 @@ async function syncSheet(env, admins) {
     (a.positions || []).join(", "), a.sphere || "",
   ]);
   try {
+    const pun = await getKV(env, "punishments", []);
     await fetch(url, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rows, updated_at: now() }),
+      body: JSON.stringify({ rows, punishments: pun, updated_at: now() }),
     });
   } catch {}
 }
@@ -165,6 +167,8 @@ async function adminsWithSheet(env) {
   });
 }
 const getApps = (env) => getKV(env, "apps", []);
+const getPunishments = (env) => getKV(env, "punishments", []);
+const PUN_LABEL = { pred: "📌 Предупреждение", vyg: "⚠️ Выговор" };
 const saveApps = (env, v) => setKV(env, "apps", v);
 const getRules = (env) => getKV(env, "server_rules", null);
 const saveRules = (env, v) => setKV(env, "server_rules", v);
@@ -242,6 +246,7 @@ function manageKB(power) {
     [{ text: "🚫 Снять с должности", callback_data: "mgr:rm" }],
     [{ text: "⚠️ Выдать наказание", callback_data: "mgr:pun" }],
     [{ text: "✅ Снять наказание", callback_data: "mgr:clr" }],
+    [{ text: BTN.PUNHIST, callback_data: "mgr:punhist" }],
     [{ text: BTN.AGE, callback_data: "mgr:age" }],
   ];
   rows.push([{ text: "🪪 Заявки на авторизацию", callback_data: "mgr:authapps" }]);
@@ -280,6 +285,13 @@ function sphereKB(posKey, targetId) {
   return inline(SPHERES.map((s) => [{ text: s, callback_data: `sphere:${posKey}:${targetId}:${SPHERES.indexOf(s)}` }]));
 }
 const confirmKB = (action, id) => inline([[{ text: "Да", callback_data: `ok:${action}:${id}` }, { text: "Нет", callback_data: "mgr:home" }]]);
+function punTypeKB(targetId) {
+  return inline([
+    [{ text: "📌 Предупреждение", callback_data: `puntype:pred:${targetId}` }],
+    [{ text: "⚠️ Выговор", callback_data: `puntype:vyg:${targetId}` }],
+    [{ text: "↩️ Назад", callback_data: "mgr:home" }],
+  ]);
+}
 
 /* ================= Тексты ================= */
 function mainRanksList() {
@@ -537,11 +549,20 @@ async function handleMessage(msg, env) {
     if (state.flow === "pun" && state.step === "text") {
       const target = getAdmin(admins, state.target_id);
       if (!target) { await clearState(env, uid); await send(env, uid, "Нельзя."); return; }
-      target.punishment = text;
+      const label = PUN_LABEL[state.pun_type] || PUN_LABEL.vyg;
+      target.punishment = `${label}: ${text}`;
       await saveAdmins(env, upsertAdmin(admins, target));
+      const history = await getPunishments(env);
+      history.unshift({
+        id: history.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1,
+        target_id: target.telegram_id, nick: target.nick, type: state.pun_type,
+        reason: text, by: getAdmin(admins, uid)?.nick || `id:${uid}`, date: now(),
+      });
+      await setKV(env, "punishments", history.slice(0, 100));
       await clearState(env, uid);
-      await send(env, uid, `${esc(target.nick)}: наказание — ${esc(text)}`);
-      await notifyUser(env, target.telegram_id, `Тебе выдано наказание: ${esc(text)}`);
+      await send(env, uid, `${esc(target.nick)}: ${label} — ${esc(text)}`);
+      await notifyUser(env, target.telegram_id, `Тебе выдано: ${label}. Причина: ${esc(text)}`);
+      await notifyLeadership(env, `⚠️ ${label} для ${esc(target.nick)}. Причина: ${esc(text)}. Выдал: ${esc(getAdmin(admins, uid)?.nick || uid)}`, uid);
       return;
     }
     if (state.flow === "rules" && state.step === "text") {
@@ -882,6 +903,26 @@ async function handleCallback(cb, env) {
     await answerCB(env, cb.id); return;
   }
 
+  if (parts[0] === "puntype") {
+    if (power < 6) { await deny(); return; }
+    const targetId = Number(parts[2]);
+    if (!getAdmin(admins, targetId)) { await answerCB(env, cb.id, "Не найден", true); return; }
+    await setState(env, uid, { flow: "pun", step: "text", target_id: targetId, pun_type: parts[1] });
+    if (chat && msgId) await edit(env, chat, msgId,
+      `${PUN_LABEL[parts[1]] || "Наказание"}. Напиши причину:`);
+    await answerCB(env, cb.id); return;
+  }
+
+  if (data === "mgr:punhist") {
+    if (power < 6) { await deny(); return; }
+    const list = (await getPunishments(env)).slice(0, 12);
+    if (!list.length) { await answerCB(env, cb.id, "История наказаний пуста", true); return; }
+    if (chat && msgId) await edit(env, chat, msgId, "📜 <b>История наказаний</b>\n\n" + list.map((p) =>
+      `#${p.id} ${esc(p.nick)} — ${esc(PUN_LABEL[p.type] || p.type)}\nПричина: ${esc(p.reason)}\nВыдал: ${esc(p.by)} · ${esc(p.date)}`
+    ).join("\n\n————\n\n"));
+    await answerCB(env, cb.id); return;
+  }
+
   if (["mgr:pun", "mgr:clr"].includes(data)) {
     if (power < 6) { await deny(); return; }
     if (!admins.length) { await answerCB(env, cb.id, "Состав пустой", true); return; }
@@ -911,8 +952,7 @@ async function handleCallback(cb, env) {
     if (action === "rm") {
       if (chat && msgId) await edit(env, chat, msgId, `Снять ${esc(target.nick)}?`, confirmKB("rm", targetId));
     } else if (action === "pun") {
-      await setState(env, uid, { flow: "pun", step: "text", target_id: targetId });
-      if (chat && msgId) await edit(env, chat, msgId, `Наказание для ${esc(target.nick)}:`);
+      if (chat && msgId) await edit(env, chat, msgId, `Выбери тип наказания для ${esc(target.nick)}:`, punTypeKB(targetId));
     } else if (action === "age") {
       await setState(env, uid, { flow: "setage", step: "value", target_id: targetId });
       if (chat && msgId) await edit(env, chat, msgId, `Возраст для ${esc(target.nick)} (число лет):`);
