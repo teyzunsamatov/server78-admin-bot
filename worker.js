@@ -647,6 +647,10 @@ async function handleCallback(cb, env) {
     const targetId = Number(parts[2]);
     const target = getAdmin(admins, targetId);
     if (!target || (levelPower(target.level) > maxAssign(power) && power < 11)) { await answerCB(env, cb.id, "Нельзя", true); return; }
+    if (levelPower(target.level) >= 11 && admins.filter((a) => levelPower(a.level) >= 11).length <= 1) {
+      await answerCB(env, cb.id, "Нельзя убрать последнего Специального администратора — сначала назначь другого", true);
+      return;
+    }
     await saveAdmins(env, admins.filter((a) => a.telegram_id !== targetId));
     if (chat && msgId) await edit(env, chat, msgId, `${esc(target.nick)} снят с администрации.`, manageKB(power));
     await notifyUser(env, targetId, "Тебя сняли с администрации сервера 78.");
