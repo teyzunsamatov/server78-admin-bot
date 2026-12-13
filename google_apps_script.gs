@@ -101,5 +101,20 @@ function doPost(e) {
     }
   });
 
+  // История наказаний — отдельный лист.
+  if (data.punishments && data.punishments.length) {
+    let ph = ss.getSheetByName("Наказания");
+    if (!ph) ph = ss.insertSheet("Наказания");
+    ph.clear();
+    ph.appendRow(["id", "telegram_id", "ник", "тип", "причина", "выдал", "дата"]);
+    data.punishments.forEach(function (p) {
+      ph.appendRow([
+        p.id, p.target_id, p.nick,
+        p.type === "pred" ? "Предупреждение" : "Выговор",
+        p.reason, p.by, p.date,
+      ]);
+    });
+  }
+
   return ContentService.createTextOutput("OK");
 }
