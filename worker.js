@@ -813,7 +813,7 @@ async function handleCallback(cb, env) {
     await answerCB(env, cb.id, "Готово"); return;
   }
 
-  if (parts[0] === "mgr:authapps" || data === "mgr:rules") {
+  if (data === "mgr:authapps" || data === "mgr:rules") {
     const kind = data === "mgr:rules" ? "rules" : "auth";
     if (kind === "rules" ? power < 10 : !canReviewAuth(admins, uid, env)) { await deny(); return; }
     const pending = (await getApps(env)).filter((a) => a.status === "pending" && a.kind === kind).sort((a, b) => b.id - a.id);
