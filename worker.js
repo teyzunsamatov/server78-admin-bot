@@ -23,11 +23,11 @@ const SPHERES = ["Администрация", "Организации", "Аге
 // cat: main | sphere | control | unofficial
 const POSITIONS = [
   ...MAIN.map((m) => ({ ...m, cat: "main", req: "" })),
-  { key: "cur_a", title: "Куратор администрации", power: 6, cat: "sphere", req: "Старший администратор, доверие и рекомендации руководства, 16 лет", minLevel: 4 },
+  { key: "cur_a", title: "Куратор администрации", power: 6, cat: "sphere", req: "Старший администратор, доверие и рекомендации руководства, 16 лет", minLevel: 4, age: 16, ageException: true },
   { key: "dep_a", title: "Заместитель КА", power: 5, cat: "sphere", req: "Администратор (чаще Старший администратор), рекомендация ЗГА/ОЗГА/ГА", minLevel: 4 },
-  { key: "cur_o", title: "Куратор организаций", power: 6, cat: "sphere", req: "Старший администратор, доверие и рекомендации руководства, 16 лет", minLevel: 4 },
+  { key: "cur_o", title: "Куратор организаций", power: 6, cat: "sphere", req: "Старший администратор, доверие и рекомендации руководства, 16 лет", minLevel: 4, age: 16, ageException: true },
   { key: "dep_o", title: "Заместитель КО", power: 5, cat: "sphere", req: "Администратор (чаще Старший администратор), рекомендация ЗГА/ОЗГА/ГА", minLevel: 4 },
-  { key: "cur_ap", title: "Куратор агентов поддержки", power: 6, cat: "sphere", req: "Старший администратор, доверие и рекомендации руководства, 16 лет", minLevel: 4 },
+  { key: "cur_ap", title: "Куратор агентов поддержки", power: 6, cat: "sphere", req: "Старший администратор, доверие и рекомендации руководства, 16 лет", minLevel: 4, age: 16, ageException: true },
   { key: "dep_ap", title: "Заместитель КАП", power: 5, cat: "sphere", req: "Администратор (чаще Старший администратор), рекомендация ЗГА/ОЗГА/ГА", minLevel: 4 },
 
   { key: "sup_sil", title: "Старший следящий за Сил. Орг.", power: 5, cat: "control", req: "Администратор, ответственный, адекватный, грамотный", minLevel: 3 },
@@ -72,7 +72,7 @@ const BTN = {
   MY_APPS: "📄 Мои заявки", REVIEW: "🛡 Заявки на рассмотрение", STAFF: "📋 Состав администрации",
   MANAGE: "👑 Управление составом", AUTH: "🔐 Авторизация (стать админом)",
   RULES: "📜 Правила сервера", POSTS: "📖 Должности", STATUS: "📊 Состояние бота",
-  BUG: "🐛 Сообщить об ошибке", SHEETS: "📊 Привязать Google таблицу", CANCEL: "❌ Отмена",
+  BUG: "🐛 Сообщить об ошибке", SHEETS: "📊 Привязать Google таблицу", AGE: "🎂 Указать возраст", CANCEL: "❌ Отмена",
 };
 
 function esc(v) { return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
@@ -97,6 +97,10 @@ function canAssign(actorPower, pos) {
   return pos.power <= maxAssign(actorPower);
 }
 function checkReq(admin, pos) {
+  const needAge = pos.age || 15;
+  if (!admin.age || admin.age < needAge) {
+    if (!(pos.ageException && admin.age >= 15)) return false;
+  }
   if (!pos.minLevel) return true;
   if (levelPower(admin.level) < pos.minLevel) return false;
   if (pos.prev && !(admin.positions || []).includes(pos.prev)) return false;
@@ -207,6 +211,7 @@ function manageKB(power) {
     [{ text: "🚫 Снять с должности", callback_data: "mgr:rm" }],
     [{ text: "⚠️ Выдать наказание", callback_data: "mgr:pun" }],
     [{ text: "✅ Снять наказание", callback_data: "mgr:clr" }],
+    [{ text: BTN.AGE, callback_data: "mgr:age" }],
   ];
   rows.push([{ text: "🪪 Заявки на авторизацию", callback_data: "mgr:authapps" }]);
   if (power >= 7) {
@@ -262,6 +267,7 @@ function postsReference() {
   lines.push("• У следящей администрации своё руководство — кураторы сфер.");
   lines.push("• Руководители неофициальных должностей не рассматриваются на Заместителя ГА; ГА создаёт их по желанию.");
   lines.push("• Если Специального администратора нет — его права получает Зам. спец. администратора, а при его отсутствии — Главный администратор.");
+  lines.push("• Возраст: администрация — от 15 лет; кураторы сфер — от 16 лет (исключение 15 лет).");
   lines.push("• Главный куратор форума и его заместитель имеют доступ к логам сервера.");
   lines.push("", "<b>Кому подчиняется каждый администратор</b>");
   lines.push(
@@ -289,7 +295,7 @@ function profileText(a) {
     `Ник: <b>${esc(a.nick)}</b>\n` +
     `Должность: <b>${levelTitle(a.level)}</b>${a.sphere ? ` (${esc(a.sphere)})` : ""}\n` +
     (extra.length ? `Доп. должности: ${extra.map(esc).join(", ")}\n` : "") +
-    `Балл: <b>${esc(a.points)}</b>\nРепорты: <b>${esc(a.reports)}</b>\n` +
+    `Возраст: <b>${a.age || "—"}</b> лет · Балл: <b>${esc(a.points)}</b>\nРепорты: <b>${esc(a.reports)}</b>\n` +
     `Дней: <b>${esc(a.days)}</b>\nНаказание: <b>${esc(a.punishment || "нет")}</b>\n\n` +
     (nxt ? `Следующий уровень: ${nxt} — ${levelTitle(nxt)}` : "Максимальный уровень");
 }
@@ -308,7 +314,7 @@ function staffText(admins) {
 const KIND = { promote: "повышение", unpunish: "снятие наказания", auth: "авторизация", rules: "доп. правила" };
 const STATUS = { pending: "на рассмотрении", approved: "одобрена", rejected: "отклонена" };
 function appCard(app) {
-  return `📄 Заявка #${app.id} (${KIND[app.kind] || app.kind})\nОт: ${esc(app.nick)}\nСтатус: ${STATUS[app.status] || app.status}\nДата: ${app.created_at}\n\n${esc(app.text)}${app.vk ? String.fromCharCode(10) + "VK: " + esc(app.vk) : ""}${app.discord ? String.fromCharCode(10) + "Discord: " + esc(app.discord) : ""}`;
+  return `📄 Заявка #${app.id} (${KIND[app.kind] || app.kind})\nОт: ${esc(app.nick)}\nСтатус: ${STATUS[app.status] || app.status}\nДата: ${app.created_at}\n\n${esc(app.text)}${app.vk ? String.fromCharCode(10) + "VK: " + esc(app.vk) : ""}${app.discord ? String.fromCharCode(10) + "Discord: " + esc(app.discord) : ""}${app.age ? String.fromCharCode(10) + "Возраст: " + app.age : ""}`;
 }
 
 /* ================= Заявки ================= */
@@ -392,6 +398,14 @@ async function handleMessage(msg, env) {
       await notifyStaff(env, uid, app);
       return;
     }
+    if (state.flow === "auth" && state.step === "age") {
+      const age = Number(text);
+      if (!Number.isInteger(age) || age < 10 || age > 100) { await send(env, uid, "Напиши возраст числом (например, 16).", cancelKB()); return; }
+      if (age < 15) { await send(env, uid, "Минимальный возраст администрации — 15 лет.", cancelKB()); return; }
+      await setState(env, uid, { ...state, age, step: "nick" });
+      await send(env, uid, "Возраст принят. Напиши ник на сервере.", cancelKB());
+      return;
+    }
     if (state.flow === "auth" && state.step === "nick") {
       await setState(env, uid, { ...state, nick: text, step: "vk" });
       await send(env, uid, `Ник: ${esc(text)}\nТеперь пришли доказательство, что ты админ сервера (текстом или фото).`, cancelKB());
@@ -410,7 +424,7 @@ async function handleMessage(msg, env) {
     if (state.flow === "auth" && state.step === "proof") {
       const proof = text || (msg.photo ? `Фото: ${msg.photo[msg.photo.length - 1].file_id}` : "");
       if (!proof) { await send(env, uid, "Нужно текст или фото."); return; }
-      const app = await addApp(env, { kind: "auth", telegram_id: uid, nick: state.nick, level: "1", vk: state.vk, discord: state.discord, text: `Ник: ${state.nick}\nДоказательство: ${proof}` });
+      const app = await addApp(env, { kind: "auth", telegram_id: uid, nick: state.nick, level: "1", vk: state.vk, discord: state.discord, age: state.age, text: `Ник: ${state.nick}\nДоказательство: ${proof}` });
       await clearState(env, uid);
       await send(env, uid, `Заявка #${app.id} отправлена. Рассмотрят ГА, ЗГА или куратор администрации.`, replyMenu(power));
       await notifyAuthReviewers(env, uid, app);
@@ -428,6 +442,16 @@ async function handleMessage(msg, env) {
       await clearState(env, uid);
       await send(env, uid, `Строка «${esc(nick)}» привязана к ID <code>${targetId}</code>.`, replyMenu(power));
       await notifyUser(env, targetId, "Твоя строка привязана к Telegram ID. Нажми /start");
+      return;
+    }
+    if (state.flow === "setage" && state.step === "value") {
+      const age = Number(text);
+      const target = getAdmin(admins, state.target_id);
+      if (!Number.isInteger(age) || age < 10 || age > 100 || !target) { await send(env, uid, "Возраст — число от 10 до 100."); return; }
+      target.age = age;
+      await saveAdmins(env, upsertAdmin(admins, target));
+      await clearState(env, uid);
+      await send(env, uid, `${esc(target.nick)}: возраст ${age} лет.`, replyMenu(power));
       return;
     }
     if (state.flow === "pun" && state.step === "text") {
@@ -564,8 +588,8 @@ async function handleMessage(msg, env) {
     }
     case BTN.AUTH:
     case "/auth":
-      await setState(env, uid, { flow: "auth", step: "nick" });
-      await send(env, uid, "🔐 <b>Авторизация</b>\n1. Ник на сервере.\n2. Доказательство, что ты админ (текст или фото).\n\nКуратор проверит и откроет доступ.", cancelKB());
+      await setState(env, uid, { flow: "auth", step: "age" });
+      await send(env, uid, "🔐 <b>Авторизация</b>\n1. Возраст (полных лет).\n2. Ник, VK, Discord и скриншот группы.\n\nКуратор проверит и откроет доступ.", cancelKB());
       return;
     case BTN.PROMOTE: {
       const a = getAdmin(admins, uid);
@@ -648,7 +672,7 @@ async function handleCallback(cb, env) {
     app.status = "approved"; app.reviewer_id = uid;
     await saveApps(env, apps);
     const fresh = await getAdmins(env);
-    await saveAdmins(env, upsertAdmin(fresh, { telegram_id: app.telegram_id, nick: app.nick, level, points: "0", reports: "0", days: "0", punishment: "", positions: [] }));
+    await saveAdmins(env, upsertAdmin(fresh, { telegram_id: app.telegram_id, nick: app.nick, level, age: app.age, points: "0", reports: "0", days: "0", punishment: "", positions: [] }));
     await clearState(env, uid);
     if (chat && msgId) await edit(env, chat, msgId, `${appCard(app)}\n\nДоступ открыт: ${level} — ${levelTitle(level)}`);
     await notifyUser(env, app.telegram_id, `Ты авторизован: ${level} — ${levelTitle(level)}. Нажми /start`);
@@ -738,6 +762,13 @@ async function handleCallback(cb, env) {
     await answerCB(env, cb.id); return;
   }
 
+  if (data === "mgr:age") {
+    if (power < 6) { await deny(); return; }
+    if (!admins.length) { await answerCB(env, cb.id, "Состав пустой", true); return; }
+    if (chat && msgId) await edit(env, chat, msgId, "Кому указать возраст?", staffPickKB(admins, "age"));
+    await answerCB(env, cb.id); return;
+  }
+
   if (data === "mgr:sheets") {
     if (power < 7) { await deny(); return; }
     await setState(env, uid, { flow: "sheets", step: "url" });
@@ -783,6 +814,9 @@ async function handleCallback(cb, env) {
     } else if (action === "pun") {
       await setState(env, uid, { flow: "pun", step: "text", target_id: targetId });
       if (chat && msgId) await edit(env, chat, msgId, `Наказание для ${esc(target.nick)}:`);
+    } else if (action === "age") {
+      await setState(env, uid, { flow: "setage", step: "value", target_id: targetId });
+      if (chat && msgId) await edit(env, chat, msgId, `Возраст для ${esc(target.nick)} (число лет):`);
     } else if (action === "clr") {
       target.punishment = "";
       await saveAdmins(env, upsertAdmin(admins, target));
