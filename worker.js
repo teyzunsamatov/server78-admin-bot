@@ -120,8 +120,15 @@ function chiefIds(env) { return String(env.CHIEF_IDS || "").replace(/\s/g, "").s
 function getAdmin(admins, uid) { return admins.find((a) => a.telegram_id === uid) || null; }
 function powerOf(admins, uid, env) {
   const a = getAdmin(admins, uid);
-  if (a) return Math.max(levelPower(a.level), ...(a.positions || []).map((p) => BY_KEY[p]?.power || 0));
-  return chiefIds(env).includes(uid) ? 11 : 0;
+  if (!a) return chiefIds(env).includes(uid) ? 11 : 0;
+  let base = Math.max(levelPower(a.level), ...(a.positions || []).map((p) => BY_KEY[p]?.power || 0));
+  // Наследование: нет Специального администратора → права Зам. спец.;
+  // нет и Зам. спец. → права Главного администратора.
+  if (!admins.some((x) => levelPower(x.level) >= 11)) {
+    if (base >= 10) base = 11;
+    else if (base >= 9 && !admins.some((x) => levelPower(x.level) >= 10)) base = 11;
+  }
+  return base;
 }
 function isStaff(admins, uid, env) { return powerOf(admins, uid, env) >= 6; }
 function upsertAdmin(admins, admin) {
@@ -213,6 +220,7 @@ function postsReference() {
   lines.push("• Кураторы сфер стоят на одной ступени и могут рассматриваться на Заместителя ГА (проводится обзвон).");
   lines.push("• У следящей администрации своё руководство — кураторы сфер.");
   lines.push("• Руководители неофициальных должностей не рассматриваются на Заместителя ГА; ГА создаёт их по желанию.");
+  lines.push("• Если Специального администратора нет — его права получает Зам. спец. администратора, а при его отсутствии — Главный администратор.");
   lines.push("• Главный куратор форума и его заместитель имеют доступ к логам сервера.");
   lines.push("", "<b>Кому подчиняется каждый администратор</b>");
   lines.push(
@@ -647,8 +655,8 @@ async function handleCallback(cb, env) {
     const targetId = Number(parts[2]);
     const target = getAdmin(admins, targetId);
     if (!target || (levelPower(target.level) > maxAssign(power) && power < 11)) { await answerCB(env, cb.id, "Нельзя", true); return; }
-    if (levelPower(target.level) >= 11 && admins.filter((a) => levelPower(a.level) >= 11).length <= 1) {
-      await answerCB(env, cb.id, "Нельзя убрать последнего Специального администратора — сначала назначь другого", true);
+    if (levelPower(target.level) >= 11 && admins.filter((a) => levelPower(a.level) >= 9).length <= 1) {
+      await answerCB(env, cb.id, "Нельзя убрать последнее руководство — сначала назначь Заместителя спец. или Главного администратора", true);
       return;
     }
     await saveAdmins(env, admins.filter((a) => a.telegram_id !== targetId));
