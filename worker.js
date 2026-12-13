@@ -405,6 +405,20 @@ async function handleMessage(msg, env) {
     return;
   }
 
+  // /auth с данными в той же строке
+  if (/^\/auth\s+/i.test(text)) {
+    const data = text.replace(/^\/auth\s+/i, "");
+    const app = await submitAuth(env, uid, data, msg.photo ? msg.photo[msg.photo.length - 1].file_id : null);
+    if (app) {
+      await clearState(env, uid);
+      await send(env, uid, `Заявка #${app.id} отправлена. Рассмотрят ГА, ЗГА или куратор администрации.`, replyMenu(power));
+      await notifyAuthReviewers(env, uid, app);
+      return;
+    }
+    await send(env, uid, "Формат: <code>/auth возраст;ник;VK;Discord;доказательство</code>", cancelKB());
+    return;
+  }
+
   // Заявка на авторизацию одной строкой: возраст;ник;VK;Discord;доказательство
   const authData = String(msg.caption || text);
   const ap = authData.split(";").map((x) => x.trim());
