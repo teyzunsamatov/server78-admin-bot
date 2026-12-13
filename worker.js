@@ -133,6 +133,37 @@ async function saveAdmins(env, v) {
   await setKV(env, "admins", v);
   await syncSheet(env, v);
 }
+// Читаем балл/репорты/дни/наказание из привязанной Google-таблицы.
+async function sheetStats(env) {
+  const url = await env.BOT_KV.get("sheets_url");
+  if (!url) return {};
+  try {
+    const r = await fetch(url, { method: "GET" });
+    const j = await r.json();
+    const map = {};
+    (j.rows || []).forEach((row) => {
+      const id = String(row[0] || "").trim();
+      if (id) map[id] = { points: row[3], reports: row[4], days: row[5], punishment: row[6] };
+    });
+    return map;
+  } catch { return {}; }
+}
+async function adminsWithSheet(env) {
+  const admins = await getAdmins(env);
+  const stats = await sheetStats(env);
+  if (!Object.keys(stats).length) return admins;
+  return admins.map((a) => {
+    const s = stats[String(a.telegram_id)];
+    if (!s) return a;
+    return {
+      ...a,
+      points: s.points ?? a.points,
+      reports: s.reports ?? a.reports,
+      days: s.days ?? a.days,
+      punishment: s.punishment ?? a.punishment,
+    };
+  });
+}
 const getApps = (env) => getKV(env, "apps", []);
 const saveApps = (env, v) => setKV(env, "apps", v);
 const getRules = (env) => getKV(env, "server_rules", null);
@@ -571,14 +602,14 @@ async function handleMessage(msg, env) {
       return;
     case BTN.PROFILE:
     case "/profile": {
-      const a = getAdmin(admins, uid);
+      const a = getAdmin(await adminsWithSheet(env), uid);
       if (!a) { await send(env, uid, "Тебя нет в таблице. Пройди авторизацию."); return; }
       await send(env, uid, profileText(a));
       return;
     }
     case BTN.STAFF:
     case "/staff":
-      await send(env, uid, staffText(admins));
+      await send(env, uid, staffText(await adminsWithSheet(env)));
       return;
     case BTN.RULES:
     case "/rules": {
