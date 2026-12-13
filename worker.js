@@ -388,8 +388,12 @@ async function handleMessage(msg, env) {
     return;
   }
 
-  // Команды всегда выходят из любого незавершённого сценария.
-  if (state && !/^\/[a-z]/i.test(text)) {
+  // Любая новая команда ИЛИ кнопка меню автоматически сбрасывает
+  // незавершённый сценарий — работает как /cancel, без лишних сообщений.
+  const knownAction = /^\/[a-z]/i.test(text) || Object.values(BTN).includes(text);
+  if (state && knownAction) await clearState(env, uid);
+
+  if (state && !knownAction) {
     if (state.flow === "promote" || state.flow === "unpunish") {
       const a = getAdmin(admins, uid);
       if (!a) { await clearState(env, uid); await send(env, uid, "Профиль не найден."); return; }
