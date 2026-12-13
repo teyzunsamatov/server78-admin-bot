@@ -41,8 +41,16 @@ function findCol(headers, aliases) {
 
 function doGet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const names = ss.getSheets().map(function (s) { return s.getName(); });
-  return ContentService.createTextOutput("Мост активен. Листы: " + names.join(", "));
+  const sh = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
+  const last = sh.getLastRow();
+  const values = last > 1
+    ? sh.getRange(2, 1, last - 1, Math.max(sh.getLastColumn(), 9)).getValues()
+    : [];
+  const rows = values.map(function (r) {
+    return [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]];
+  });
+  return ContentService.createTextOutput(JSON.stringify({ rows: rows }))
+    .setMimeType(ContentService.MimeType.JSON);
 }
 
 function doPost(e) {
