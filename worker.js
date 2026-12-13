@@ -388,7 +388,8 @@ async function handleMessage(msg, env) {
     return;
   }
 
-  if (state) {
+  // Команды всегда выходят из любого незавершённого сценария.
+  if (state && !/^\/[a-z]/i.test(text)) {
     if (state.flow === "promote" || state.flow === "unpunish") {
       const a = getAdmin(admins, uid);
       if (!a) { await clearState(env, uid); await send(env, uid, "Профиль не найден."); return; }
@@ -432,7 +433,7 @@ async function handleMessage(msg, env) {
     }
     if (state.flow === "bind" && state.step === "row") {
       const parts = text.replace(/,/g, ";").split(";").map((p) => p.trim());
-      if (parts.length < 2 || !/^\d+$/.test(parts[0])) { await send(env, uid, "Формат: <code>telegram_id;ник</code>"); return; }
+      if (parts.length < 2 || !/^\d+$/.test(parts[0])) { await send(env, uid, "Формат: <code>telegram_id;ник</code>\nЧтобы выйти — напиши /cancel."); return; }
       const targetId = Number(parts[0]), nick = parts[1];
       const found = admins.find((a) => a.nick.toLowerCase() === nick.toLowerCase());
       if (!found) { await send(env, uid, "В таблице нет такого ника."); return; }
