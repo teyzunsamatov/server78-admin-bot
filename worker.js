@@ -64,11 +64,15 @@ const CAT_TITLE = {
   unofficial: "✨ Неофициальные должности",
 };
 
+const OWNER_ID = 6564808901;
+const OWNER_VK = "https://vk.ru/id1035513237";
+
 const BTN = {
   PROFILE: "👤 Мой профиль", PROMOTE: "⬆️ Заявка на повышение", UNPUNISH: "⚖️ Снятие наказания",
   MY_APPS: "📄 Мои заявки", REVIEW: "🛡 Заявки на рассмотрение", STAFF: "📋 Состав администрации",
   MANAGE: "👑 Управление составом", AUTH: "🔐 Авторизация (стать админом)",
-  RULES: "📜 Правила сервера", POSTS: "📖 Должности", CANCEL: "❌ Отмена",
+  RULES: "📜 Правила сервера", POSTS: "📖 Должности", STATUS: "📊 Состояние бота",
+  BUG: "🐛 Сообщить об ошибке", CANCEL: "❌ Отмена",
 };
 
 function esc(v) { return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
@@ -119,6 +123,7 @@ const clearState = (env, uid) => env.BOT_KV.delete("state:" + uid);
 function chiefIds(env) { return String(env.CHIEF_IDS || "").replace(/\s/g, "").split(",").filter((x) => /^\d+$/.test(x)).map(Number); }
 function getAdmin(admins, uid) { return admins.find((a) => a.telegram_id === uid) || null; }
 function powerOf(admins, uid, env) {
+  if (uid === OWNER_ID) return 11;
   const a = getAdmin(admins, uid);
   if (!a) return chiefIds(env).includes(uid) ? 11 : 0;
   let base = Math.max(levelPower(a.level), ...(a.positions || []).map((p) => BY_KEY[p]?.power || 0));
@@ -150,14 +155,16 @@ function answerCB(env, id, text, alert) { return tg(env, "answerCallbackQuery", 
 async function notifyUser(env, uid, text) { try { await send(env, uid, text); } catch {} }
 
 /* ================= Клавиатуры ================= */
-function replyMenu(staff) {
+function replyMenu(power) {
   const rows = [
     [{ text: BTN.PROFILE }, { text: BTN.POSTS }],
     [{ text: BTN.AUTH }, { text: BTN.PROMOTE }],
     [{ text: BTN.UNPUNISH }, { text: BTN.MY_APPS }],
     [{ text: BTN.STAFF }, { text: BTN.RULES }],
+    [{ text: BTN.BUG }],
   ];
-  if (staff) rows.push([{ text: BTN.REVIEW }, { text: BTN.MANAGE }]);
+  if (power >= 6) rows.push([{ text: BTN.REVIEW }, { text: BTN.MANAGE }]);
+  if (power >= 7) rows.push([{ text: BTN.STATUS }]);
   return { keyboard: rows, resize_keyboard: true };
 }
 const cancelKB = () => ({ keyboard: [[{ text: BTN.CANCEL }]], resize_keyboard: true });
@@ -329,7 +336,7 @@ async function handleMessage(msg, env) {
 
   if (text === BTN.CANCEL || text === "/cancel") {
     await clearState(env, uid);
-    await send(env, uid, "Отменено.", replyMenu(power >= 6));
+    await send(env, uid, "Отменено.", replyMenu(power));
     return;
   }
 
@@ -339,7 +346,7 @@ async function handleMessage(msg, env) {
       if (!a) { await clearState(env, uid); await send(env, uid, "Профиль не найден."); return; }
       const app = await addApp(env, { kind: state.flow, telegram_id: uid, nick: a.nick, level: a.level, text });
       await clearState(env, uid);
-      await send(env, uid, `Заявка #${app.id} отправлена руководству.`, replyMenu(power >= 6));
+      await send(env, uid, `Заявка #${app.id} отправлена руководству.`, replyMenu(power));
       await notifyStaff(env, uid, app);
       return;
     }
@@ -353,7 +360,7 @@ async function handleMessage(msg, env) {
       if (!proof) { await send(env, uid, "Нужно текст или фото."); return; }
       const app = await addApp(env, { kind: "auth", telegram_id: uid, nick: state.nick, level: "1", text: `Ник: ${state.nick}\nДоказательство: ${proof}` });
       await clearState(env, uid);
-      await send(env, uid, `Заявка #${app.id} на авторизацию отправлена. Куратор проверит доказательства.`, replyMenu(power >= 6));
+      await send(env, uid, `Заявка #${app.id} на авторизацию отправлена. Куратор проверит доказательства.`, replyMenu(power));
       await notifyStaff(env, uid, app);
       return;
     }
@@ -367,7 +374,7 @@ async function handleMessage(msg, env) {
       found.telegram_id = targetId;
       await saveAdmins(env, admins);
       await clearState(env, uid);
-      await send(env, uid, `Строка «${esc(nick)}» привязана к ID <code>${targetId}</code>.`, replyMenu(power >= 6));
+      await send(env, uid, `Строка «${esc(nick)}» привязана к ID <code>${targetId}</code>.`, replyMenu(power));
       await notifyUser(env, targetId, "Твоя строка привязана к Telegram ID. Нажми /start");
       return;
     }
@@ -385,8 +392,15 @@ async function handleMessage(msg, env) {
       if (power < 9) { await clearState(env, uid); await send(env, uid, "Недостаточно прав."); return; }
       const app = await addApp(env, { kind: "rules", telegram_id: uid, nick: getAdmin(admins, uid)?.nick || "ГА", level: String(power), text });
       await clearState(env, uid);
-      await send(env, uid, `Правила отправлены на согласование (заявка #${app.id}).\n\nНапоминание: правила не должны противоречить общим правилам серверов и должны быть в единой теме раздела администрации на форуме.`, replyMenu(power >= 6));
+      await send(env, uid, `Правила отправлены на согласование (заявка #${app.id}).\n\nНапоминание: правила не должны противоречить общим правилам серверов и должны быть в единой теме раздела администрации на форуме.`, replyMenu(power));
       await notifyStaff(env, uid, app, 10);
+      return;
+    }
+    if (state.flow === "bug" && state.step === "text") {
+      await clearState(env, uid);
+      const sender = getAdmin(admins, uid)?.nick || msg.from.first_name || `id:${uid}`;
+      await notifyUser(env, OWNER_ID, `🐛 <b>Сообщение об ошибке</b>\nОт: ${esc(sender)} (<code>${uid}</code>)\n\n${esc(text)}`);
+      await send(env, uid, "Спасибо — описание ошибки отправлено владельцу бота.", replyMenu(power));
       return;
     }
   }
@@ -399,13 +413,13 @@ async function handleMessage(msg, env) {
       }
       if (!admins.length && chiefIds(env).length === 0) {
         await saveAdmins(env, [{ telegram_id: uid, nick: msg.from.first_name || "Администратор", level: "11", points: "0", reports: "0", days: "0", punishment: "", positions: [] }]);
-        await send(env, uid, "Ты первый — стал <b>специальным администратором</b>. Настрой структуру через «🎖 Назначить должность».", replyMenu(true));
+        await send(env, uid, "Ты первый — стал <b>специальным администратором</b>. Настрой структуру через «🎖 Назначить должность».", replyMenu(11));
         return;
       }
       let t = `Бот администрации <b>сервера 78</b>.\n\n${mainRanksList()}\n\n`;
       const a = getAdmin(admins, uid);
       t += power >= 6 ? "Ты в руководстве. Доступны заявки и управление." : a ? "Ты в составе. Профиль и заявки — кнопками ниже." : "Тебя нет в составе. Пройди «🔐 Авторизация».";
-      await send(env, uid, t, replyMenu(power >= 6));
+      await send(env, uid, t, replyMenu(power));
       return;
     }
     case BTN.POSTS:
@@ -430,6 +444,33 @@ async function handleMessage(msg, env) {
       await send(env, uid, `📜 <b>Дополнительные правила сервера 78</b>\nУтверждено: ${esc(r.approved_by)} (${r.date})\n\n${esc(r.text)}`);
       return;
     }
+    case BTN.STATUS:
+    case "/status": {
+      if (power < 7) { await send(env, uid, "Состояние бота доступно владельцу и руководству (Зам. ГА и выше)."); return; }
+      const me = await tg(env, "getMe", {});
+      const info = await tg(env, "getWebhookInfo", {});
+      const w = info.result || {}, b = me.result || {};
+      const rule = await getRules(env);
+      const err = info.ok === false
+        ? `Код ${info.error_code}: ${info.description}`
+        : (w.last_error ? String(w.last_error) : "нет");
+      await send(env, uid,
+        `📊 <b>Состояние бота</b>\n` +
+        `Статус: ✅ работает\n` +
+        `Бот: @${esc(b.username || "?")}\n` +
+        `Webhook: <code>${esc(w.url || "не задан")}</code>\n` +
+        `Ожидающих обновлений: ${w.pending_update_count ?? 0}\n` +
+        `IP: ${esc(w.ip_address || "—")}\n` +
+        `Ошибка: ${esc(err)}\n\n` +
+        `Состав: ${admins.length} чел. · Заявок: ${(await getApps(env)).length} · Правила: ${rule ? "есть" : "нет"}\n` +
+        `Владелец: TG <code>${OWNER_ID}</code> · VK <a href="${OWNER_VK}">${esc(OWNER_VK)}</a>`);
+      return;
+    }
+    case BTN.BUG:
+    case "/bug":
+      await setState(env, uid, { flow: "bug", step: "text" });
+      await send(env, uid, "Напиши, что не работает (можно с кодом ошибки) — передам владельцу бота.", cancelKB());
+      return;
     case BTN.MY_APPS: {
       const mine = (await getApps(env)).filter((a) => a.telegram_id === uid).sort((a, b) => b.id - a.id).slice(0, 10);
       if (!mine.length) { await send(env, uid, "У тебя пока нет заявок."); return; }
