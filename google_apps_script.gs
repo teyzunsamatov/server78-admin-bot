@@ -1,28 +1,97 @@
-// Google Apps Script — мост между ботом и Google Таблицей.
-// 1. Создай Google Таблицу.
-// 2. Расширения → Apps Script, удали всё и вставь этот код.
-// 3. Разверни → Новое развёртывание → Веб-приложение.
-//    Исполнять от лица: «Я». Доступ: «Все». Скопируй ссылку .../exec.
-// 4. В боте: «👑 Управление составом» → «📊 Привязать Google таблицу» → пришли ссылку.
+// Google Apps Script — мост между ботом и УЖЕ СУЩЕСТВУЮЩЕЙ Google Таблицей.
+//
+// ВАЖНО: этот код вставляется ВНУТРИ нужной таблицы:
+//   Расширения → Apps Script → удалить всё → вставить → Развернуть → Веб-приложение.
+// Новая таблица не создаётся, лист не очищается. Строки обновляются по telegram_id,
+// неизвестные ID добавляются в конец. Все остальные столбцы и листы остаются как есть.
+//
+// Если лист называется иначе — поменяй SHEET_NAME ниже.
 
 const SHEET_NAME = "Админы";
 
+// Имена столбцов в шапке — ищем по совпадениям (регистр не важен).
+const HEADERS = {
+  telegram_id: ["telegram_id", "id", "tg_id", "id телеграм", "телеграм id"],
+  nick: ["ник", "nick", "ник игрока"],
+  level: ["уровень", "level", "должность"],
+  points: ["балл", "баллы", "points"],
+  reports: ["репорты", "репорт", "reports"],
+  days: ["дни", "дней", "days"],
+  punishment: ["наказание", "punishment"],
+  positions: ["должности", "доп. должности", "positions"],
+  sphere: ["сфера", "sphere"],
+  updated_at: ["обновлено", "updated", "updated_at", "дата обновления"],
+};
+
+// Порядок полей, который присылает бот.
+const BOT_FIELDS = [
+  "telegram_id", "nick", "level", "points", "reports",
+  "days", "punishment", "positions", "sphere",
+];
+
+function findCol(headers, aliases) {
+  for (let i = 0; i < headers.length; i++) {
+    const h = String(headers[i] || "").trim().toLowerCase();
+    for (let j = 0; j < aliases.length; j++) {
+      if (h === aliases[j].toLowerCase()) return i;
+    }
+  }
+  return -1;
+}
+
 function doGet() {
-  return ContentService.createTextOutput("Google Sheets bridge is alive");
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const names = ss.getSheets().map(function (s) { return s.getName(); });
+  return ContentService.createTextOutput("Мост активен. Листы: " + names.join(", "));
 }
 
 function doPost(e) {
   const data = JSON.parse(e.postData.contents);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sh = ss.getSheetByName(SHEET_NAME);
-  if (!sh) sh = ss.insertSheet(SHEET_NAME);
-  sh.clear();
-  sh.appendRow([
-    "telegram_id", "ник", "уровень", "балл", "репорты", "дни",
-    "наказание", "должности", "сфера", "обновлено"
-  ]);
+  const sh = ss.getSheetByName(SHEET_NAME) || ss.getSheets()[0];
+
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  const cols = {};
+  Object.keys(HEADERS).forEach(function (k) { cols[k] = findCol(headers, HEADERS[k]); });
+
+  // Если колонки telegram_id нет — допишем её в конец шапки.
+  if (cols.telegram_id < 0) {
+    sh.getRange(1, lastCol + 1).setValue("telegram_id");
+    cols.telegram_id = lastCol;
+    headers.push("telegram_id");
+  }
+
+  // Индекс существующих строк по ID (только читаем, ничего не удаляем).
+  const lastRow = Math.max(sh.getLastRow(), 1);
+  const index = {};
+  if (lastRow > 1) {
+    const values = sh.getRange(2, 1, lastRow - 1, Math.max(sh.getLastColumn(), cols.telegram_id + 1)).getValues();
+    values.forEach(function (r, i) {
+      const id = String(r[cols.telegram_id] || "").trim();
+      if (id) index[id] = i + 2;
+    });
+  }
+
   (data.rows || []).forEach(function (row) {
-    sh.appendRow(row.concat([data.updated_at || ""]));
+    const id = String(row[0] || "").trim();
+    if (!id) return;
+    let target = index[id];
+    if (!target) {
+      target = sh.getLastRow() + 1;
+      index[id] = target;
+    }
+
+    BOT_FIELDS.forEach(function (key, i) {
+      const col = cols[key];
+      if (col < 0) return;
+      const value = row[i] == null ? "" : row[i];
+      sh.getRange(target, col + 1).setValue(value);
+    });
+    if (cols.updated_at >= 0 && data.updated_at) {
+      sh.getRange(target, cols.updated_at + 1).setValue(data.updated_at);
+    }
   });
-  return ContentService.createTextOutput("OK").setMimeType(ContentService.MimeType.TEXT);
+
+  return ContentService.createTextOutput("OK");
 }
