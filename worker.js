@@ -72,7 +72,7 @@ const BTN = {
   MY_APPS: "📄 Мои заявки", REVIEW: "🛡 Заявки на рассмотрение", STAFF: "📋 Состав администрации",
   MANAGE: "👑 Управление составом", AUTH: "🔐 Авторизация (стать админом)",
   RULES: "📜 Правила сервера", POSTS: "📖 Должности", STATUS: "📊 Состояние бота",
-  BUG: "🐛 Сообщить об ошибке", CANCEL: "❌ Отмена",
+  BUG: "🐛 Сообщить об ошибке", SHEETS: "📊 Привязать Google таблицу", CANCEL: "❌ Отмена",
 };
 
 function esc(v) { return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
@@ -111,7 +111,24 @@ async function getKV(env, key, fallback) {
 }
 async function setKV(env, key, value) { await env.BOT_KV.put(key, JSON.stringify(value)); }
 const getAdmins = (env) => getKV(env, "admins", []);
-const saveAdmins = (env, v) => setKV(env, "admins", v);
+async function syncSheet(env, admins) {
+  const url = await env.BOT_KV.get("sheets_url");
+  if (!url) return;
+  const rows = admins.map((a) => [
+    a.telegram_id, a.nick, a.level, a.points, a.reports, a.days, a.punishment,
+    (a.positions || []).join(", "), a.sphere || "",
+  ]);
+  try {
+    await fetch(url, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rows, updated_at: now() }),
+    });
+  } catch {}
+}
+async function saveAdmins(env, v) {
+  await setKV(env, "admins", v);
+  await syncSheet(env, v);
+}
 const getApps = (env) => getKV(env, "apps", []);
 const saveApps = (env, v) => setKV(env, "apps", v);
 const getRules = (env) => getKV(env, "server_rules", null);
@@ -136,6 +153,20 @@ function powerOf(admins, uid, env) {
   return base;
 }
 function isStaff(admins, uid, env) { return powerOf(admins, uid, env) >= 6; }
+// Авторизацию принимают только ГА/ЗГА/ОЗГА/спец и куратор администрации.
+function canReviewAuth(admins, uid, env) {
+  if (uid === OWNER_ID) return true;
+  if (powerOf(admins, uid, env) >= 7) return true;
+  const a = getAdmin(admins, uid);
+  return !!(a && (a.positions || []).includes("cur_a"));
+}
+async function notifyLeadership(env, text, excludeId) {
+  const admins = await getAdmins(env);
+  const ids = new Set(chiefIds(env));
+  for (const a of admins) if (powerOf([a], a.telegram_id, env) >= 7) ids.add(a.telegram_id);
+  ids.delete(excludeId);
+  for (const uid of ids) { try { await send(env, uid, text); } catch {} }
+}
 function upsertAdmin(admins, admin) {
   const i = admins.findIndex((a) => a.telegram_id === admin.telegram_id);
   if (i >= 0) admins[i] = admin; else admins.push(admin);
@@ -176,9 +207,12 @@ function manageKB(power) {
     [{ text: "🚫 Снять с должности", callback_data: "mgr:rm" }],
     [{ text: "⚠️ Выдать наказание", callback_data: "mgr:pun" }],
     [{ text: "✅ Снять наказание", callback_data: "mgr:clr" }],
-    [{ text: "🪪 Заявки на авторизацию", callback_data: "mgr:authapps" }],
-    [{ text: "🔗 Привязка к таблице", callback_data: "mgr:bind" }],
   ];
+  rows.push([{ text: "🪪 Заявки на авторизацию", callback_data: "mgr:authapps" }]);
+  if (power >= 7) {
+    rows.push([{ text: "🔗 Привязка к таблице", callback_data: "mgr:bind" }]);
+    rows.push([{ text: BTN.SHEETS, callback_data: "mgr:sheets" }]);
+  }
   if (power >= 8) rows.push([{ text: "📜 Согласовать правила", callback_data: "mgr:rules" }]);
   if (power >= 9) rows.push([{ text: "🛠 Дополнительные правила", callback_data: "mgr:newrules" }]);
   rows.push([{ text: "↩️ Назад", callback_data: "mgr:home" }]);
@@ -274,7 +308,7 @@ function staffText(admins) {
 const KIND = { promote: "повышение", unpunish: "снятие наказания", auth: "авторизация", rules: "доп. правила" };
 const STATUS = { pending: "на рассмотрении", approved: "одобрена", rejected: "отклонена" };
 function appCard(app) {
-  return `📄 Заявка #${app.id} (${KIND[app.kind] || app.kind})\nОт: ${esc(app.nick)}\nСтатус: ${STATUS[app.status] || app.status}\nДата: ${app.created_at}\n\n${esc(app.text)}`;
+  return `📄 Заявка #${app.id} (${KIND[app.kind] || app.kind})\nОт: ${esc(app.nick)}\nСтатус: ${STATUS[app.status] || app.status}\nДата: ${app.created_at}\n\n${esc(app.text)}${app.vk ? String.fromCharCode(10) + "VK: " + esc(app.vk) : ""}${app.discord ? String.fromCharCode(10) + "Discord: " + esc(app.discord) : ""}`;
 }
 
 /* ================= Заявки ================= */
@@ -290,6 +324,14 @@ async function notifyStaff(env, applicantId, app, minPower = 6) {
   const admins = await getAdmins(env);
   const ids = new Set(chiefIds(env));
   for (const a of admins) if (powerOf([a], a.telegram_id, env) >= minPower) ids.add(a.telegram_id);
+  ids.delete(applicantId);
+  for (const uid of ids) { try { await send(env, uid, appCard(app), reviewKB(app.id)); } catch {} }
+}
+async function notifyAuthReviewers(env, applicantId, app) {
+  const admins = await getAdmins(env);
+  const ids = new Set(chiefIds(env));
+  ids.add(OWNER_ID);
+  for (const a of admins) if (canReviewAuth([a], a.telegram_id, env)) ids.add(a.telegram_id);
   ids.delete(applicantId);
   for (const uid of ids) { try { await send(env, uid, appCard(app), reviewKB(app.id)); } catch {} }
 }
@@ -351,17 +393,27 @@ async function handleMessage(msg, env) {
       return;
     }
     if (state.flow === "auth" && state.step === "nick") {
-      await setState(env, uid, { ...state, nick: text, step: "proof" });
+      await setState(env, uid, { ...state, nick: text, step: "vk" });
       await send(env, uid, `Ник: ${esc(text)}\nТеперь пришли доказательство, что ты админ сервера (текстом или фото).`, cancelKB());
+      return;
+    }
+    if (state.flow === "auth" && state.step === "vk") {
+      await setState(env, uid, { ...state, vk: text, step: "discord" });
+      await send(env, uid, `VK: ${esc(text)}. Пришли Discord (ник, тег или ссылка).`, cancelKB());
+      return;
+    }
+    if (state.flow === "auth" && state.step === "discord") {
+      await setState(env, uid, { ...state, discord: text, step: "proof" });
+      await send(env, uid, `Discord: ${esc(text)}. Пришли скриншот, подтверждающий, что ты действительно в группе.`, cancelKB());
       return;
     }
     if (state.flow === "auth" && state.step === "proof") {
       const proof = text || (msg.photo ? `Фото: ${msg.photo[msg.photo.length - 1].file_id}` : "");
       if (!proof) { await send(env, uid, "Нужно текст или фото."); return; }
-      const app = await addApp(env, { kind: "auth", telegram_id: uid, nick: state.nick, level: "1", text: `Ник: ${state.nick}\nДоказательство: ${proof}` });
+      const app = await addApp(env, { kind: "auth", telegram_id: uid, nick: state.nick, level: "1", vk: state.vk, discord: state.discord, text: `Ник: ${state.nick}\nДоказательство: ${proof}` });
       await clearState(env, uid);
-      await send(env, uid, `Заявка #${app.id} на авторизацию отправлена. Куратор проверит доказательства.`, replyMenu(power));
-      await notifyStaff(env, uid, app);
+      await send(env, uid, `Заявка #${app.id} отправлена. Рассмотрят ГА, ЗГА или куратор администрации.`, replyMenu(power));
+      await notifyAuthReviewers(env, uid, app);
       return;
     }
     if (state.flow === "bind" && state.step === "row") {
@@ -394,6 +446,24 @@ async function handleMessage(msg, env) {
       await clearState(env, uid);
       await send(env, uid, `Правила отправлены на согласование (заявка #${app.id}).\n\nНапоминание: правила не должны противоречить общим правилам серверов и должны быть в единой теме раздела администрации на форуме.`, replyMenu(power));
       await notifyStaff(env, uid, app, 10);
+      return;
+    }
+    if (state.flow === "sheets" && state.step === "url") {
+      const url = text.trim();
+      if (url.toLowerCase() === "сбросить") {
+        await env.BOT_KV.delete("sheets_url");
+        await clearState(env, uid);
+        await send(env, uid, "Google-таблица отвязана.", replyMenu(power));
+        return;
+      }
+      if (!/script\.google\.com\/macros\/s\//.test(url)) {
+        await send(env, uid, "Нужна ссылка Apps Script вида https://script.google.com/macros/s/.../exec.");
+        return;
+      }
+      await env.BOT_KV.put("sheets_url", url);
+      await clearState(env, uid);
+      await syncSheet(env, await getAdmins(env));
+      await send(env, uid, "Google-таблица привязана, состав синхронизирован.", replyMenu(power));
       return;
     }
     if (state.flow === "bug" && state.step === "text") {
@@ -466,6 +536,21 @@ async function handleMessage(msg, env) {
         `Владелец: TG <code>${OWNER_ID}</code> · VK <a href="${OWNER_VK}">${esc(OWNER_VK)}</a>`);
       return;
     }
+    case BTN.SHEETS:
+    case "/sheets": {
+      if (power < 7) { await send(env, uid, "Привязывать таблицу могут только ГА, ЗГА и выше."); return; }
+      await setState(env, uid, { flow: "sheets", step: "url" });
+      const nl = String.fromCharCode(10);
+      await send(env, uid, [
+        "📊 <b>Привязка Google таблицы</b>", "",
+        "1. Создай Google Таблицу.",
+        "2. Расширения → Apps Script, вставь код из файла google_apps_script.gs.",
+        "3. Разверни → Веб-приложение → Доступ «Все» → скопируй ссылку .../exec.",
+        "4. Пришли ссылку сюда.", "",
+        "Чтобы отвязать — напиши «сбросить»."
+      ].join(nl), cancelKB());
+      return;
+    }
     case BTN.BUG:
     case "/bug":
       await setState(env, uid, { flow: "bug", step: "text" });
@@ -531,7 +616,7 @@ async function handleCallback(cb, env) {
     const apps = await getApps(env);
     const app = apps.find((a) => a.id === Number(parts[2]));
     if (!app || app.status !== "pending") { await answerCB(env, cb.id, "Заявка уже обработана"); return; }
-    if (app.kind === "rules" ? power < 10 : power < 6) { await deny(); return; }
+    if (app.kind === "rules" ? power < 10 : app.kind === "auth" ? !canReviewAuth(admins, uid, env) : power < 6) { await deny(); return; }
     if (parts[1] === "no") {
       app.status = "rejected"; app.reviewer_id = uid;
       await saveApps(env, apps);
@@ -611,11 +696,19 @@ async function handleCallback(cb, env) {
       if (chat && msgId) await edit(env, chat, msgId, `Выбери сферу для ${esc(target.nick)}:`, sphereKB(pos.key, targetId));
       await answerCB(env, cb.id); return;
     }
+    const oldLevel = target.level;
     const res = await doAssign(env, power, targetId, pos.key);
     await clearState(env, uid);
     if (chat && msgId) await edit(env, chat, msgId,
       res.ok ? `${esc(res.admin.nick)}: ${res.pos.title} назначен(а).` : res.text, manageKB(power));
-    await notifyUser(env, targetId, `Тебе назначена должность: ${pos.title}. Нажми /start`);
+    if (res.ok) {
+      const demoted = levelPower(pos.key) < levelPower(oldLevel);
+      await notifyLeadership(env,
+        demoted ? `⚠️ Понижение: ${esc(res.admin.nick)} ${oldLevel} → ${pos.key} (${pos.title}). Инициатор: ${esc(actor?.nick || uid)}`
+                : `Назначение: ${esc(res.admin.nick)} — ${pos.title}. Инициатор: ${esc(actor?.nick || uid)}`, uid);
+      await notifyUser(env, targetId,
+        demoted ? `Тебя понизили: ${oldLevel} → ${pos.key} — ${pos.title}.` : `Тебе назначена должность: ${pos.title}. Нажми /start`);
+    }
     await answerCB(env, cb.id, res.ok ? "Готово" : "Ошибка"); return;
   }
 
@@ -630,7 +723,7 @@ async function handleCallback(cb, env) {
 
   if (parts[0] === "mgr:authapps" || data === "mgr:rules") {
     const kind = data === "mgr:rules" ? "rules" : "auth";
-    if (power < (kind === "rules" ? 10 : 6)) { await deny(); return; }
+    if (kind === "rules" ? power < 10 : !canReviewAuth(admins, uid, env)) { await deny(); return; }
     const pending = (await getApps(env)).filter((a) => a.status === "pending" && a.kind === kind).sort((a, b) => b.id - a.id);
     if (!pending.length) { await answerCB(env, cb.id, "Заявок нет", true); return; }
     if (chat && msgId) await edit(env, chat, msgId, kind === "rules" ? "Правила на согласовании:" : "Заявки на авторизацию:",
@@ -645,10 +738,17 @@ async function handleCallback(cb, env) {
     await answerCB(env, cb.id); return;
   }
 
+  if (data === "mgr:sheets") {
+    if (power < 7) { await deny(); return; }
+    await setState(env, uid, { flow: "sheets", step: "url" });
+    if (chat && msgId) await edit(env, chat, msgId, "Пришли ссылку Apps Script (.../exec) или «сбросить».");
+    await answerCB(env, cb.id); return;
+  }
+
   if (data === "mgr:bind") {
-    if (power < 6) { await deny(); return; }
+    if (power < 7) { await deny(); return; }
     await setState(env, uid, { flow: "bind", step: "row" });
-    if (chat && msgId) await edit(env, chat, msgId, "🔗 Привязка: <code>telegram_id;ник</code>\nПример: <code>123456789;Carl</code>");
+    if (chat && msgId) await edit(env, chat, msgId, "🔗 Привязка: <code>telegram_id;ник</code>");
     await answerCB(env, cb.id); return;
   }
 
@@ -703,6 +803,7 @@ async function handleCallback(cb, env) {
     await saveAdmins(env, admins.filter((a) => a.telegram_id !== targetId));
     if (chat && msgId) await edit(env, chat, msgId, `${esc(target.nick)} снят с администрации.`, manageKB(power));
     await notifyUser(env, targetId, "Тебя сняли с администрации сервера 78.");
+    await notifyLeadership(env, `🚫 ${esc(target.nick)} снят с администрации. Инициатор: ${esc(actor?.nick || uid)}`, uid);
     await answerCB(env, cb.id, "Снят"); return;
   }
 
