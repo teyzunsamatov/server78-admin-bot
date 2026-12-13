@@ -326,6 +326,23 @@ async function addApp(env, data) {
   await saveApps(env, apps);
   return app;
 }
+// Авторизация одной строкой — без многошагового состояния (KV может отдавать старое значение).
+async function submitAuth(env, uid, data, photoFileId) {
+  const parts = String(data || "").split(";").map((p) => p.trim());
+  if (parts.length < 5) return null;
+  const age = Number(parts[0]);
+  if (!Number.isInteger(age) || age < 15 || age > 100) return null;
+  const proof = photoFileId ? "Фото: " + photoFileId : parts[4];
+  const nl = String.fromCharCode(10);
+  return addApp(env, {
+    kind: "auth", telegram_id: uid, nick: parts[1], level: "1",
+    vk: parts[2], discord: parts[3], age,
+    text: [
+      "Ник: " + parts[1], "VK: " + parts[2], "Discord: " + parts[3],
+      "Возраст: " + age, "Подтверждение группы: " + proof,
+    ].join(nl),
+  });
+}
 async function notifyStaff(env, applicantId, app, minPower = 6) {
   const admins = await getAdmins(env);
   const ids = new Set(chiefIds(env));
@@ -386,6 +403,19 @@ async function handleMessage(msg, env) {
     await clearState(env, uid);
     await send(env, uid, "Отменено.", replyMenu(power));
     return;
+  }
+
+  // Заявка на авторизацию одной строкой: возраст;ник;VK;Discord;доказательство
+  const authData = String(msg.caption || text);
+  const ap = authData.split(";").map((x) => x.trim());
+  if (!/^\/[a-z]/i.test(authData) && ap.length >= 5 && /^\d+$/.test(ap[0]) && Number(ap[0]) >= 15 && Number(ap[0]) <= 100) {
+    const app = await submitAuth(env, uid, authData, msg.photo ? msg.photo[msg.photo.length - 1].file_id : null);
+    if (app) {
+      await clearState(env, uid);
+      await send(env, uid, `Заявка #${app.id} отправлена. Рассмотрят ГА, ЗГА или куратор администрации.`, replyMenu(power));
+      await notifyAuthReviewers(env, uid, app);
+      return;
+    }
   }
 
   // Любая новая команда ИЛИ кнопка меню автоматически сбрасывает
@@ -592,10 +622,29 @@ async function handleMessage(msg, env) {
       return;
     }
     case BTN.AUTH:
-    case "/auth":
-      await setState(env, uid, { flow: "auth", step: "age" });
-      await send(env, uid, "🔐 <b>Авторизация</b>\n1. Возраст (полных лет).\n2. Ник, VK, Discord и скриншот группы.\n\nКуратор проверит и откроет доступ.", cancelKB());
+    case "/auth": {
+      const data = text.replace(/^\/auth\s*/i, "");
+      if (data) {
+        const app = await submitAuth(env, uid, data, msg.photo ? msg.photo[msg.photo.length - 1].file_id : null);
+        if (app) {
+          await clearState(env, uid);
+          await send(env, uid, `Заявка #${app.id} отправлена. Рассмотрят ГА, ЗГА или куратор администрации.`, replyMenu(power));
+          await notifyAuthReviewers(env, uid, app);
+          return;
+        }
+        await send(env, uid, "Формат: <code>возраст;ник;VK;Discord;доказательство</code>\nПример: <code>16;Bruno_Verona;https://vk.ru/id123;bruno#1234;я в группе</code>", cancelKB());
+        return;
+      }
+      await send(env, uid, [
+        "🔐 <b>Авторизация</b>", "",
+        "Пришли <b>одной строкой</b>:",
+        "<code>возраст;ник;VK;Discord;доказательство</code>", "",
+        "Пример:",
+        "<code>16;Bruno_Verona;https://vk.ru/id123;bruno#1234;я в группе</code>", "",
+        "Можно отправить фото с такой подписью — тогда доказательством станет фото.",
+      ].join(String.fromCharCode(10)), cancelKB());
       return;
+    }
     case BTN.PROMOTE: {
       const a = getAdmin(admins, uid);
       if (!a) { await send(env, uid, "Сначала пройди авторизацию."); return; }
